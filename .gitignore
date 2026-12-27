@@ -19,5 +19,7 @@ dist/
 # Archives & OS files
 *.tar.gz
 *.zip
+*.dmg
+.release-staging/
 .DS_Store
 Thumbs.db

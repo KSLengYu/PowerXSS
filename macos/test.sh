@@ -55,6 +55,11 @@ swiftc -O \
     -o "$TMP_BIN/logic_tests"
 "$TMP_BIN/logic_tests"
 
+if [ "${1:-}" = "--unit-only" ]; then
+    echo "Unit-only mode: skipped live SMC helper probe and hardware self-test."
+    exit 0
+fi
+
 echo "=== [3/4] Running Helper Binary Read-Only SMC Probe ==="
 HELPER_BIN="$ROOT_DIR/dist/PowerXSS.app/Contents/Resources/com.powerxss.helper"
 if [ -x "$HELPER_BIN" ]; then

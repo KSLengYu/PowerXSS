@@ -1,12 +1,35 @@
-# PowerXSS
+<div align="center">
+  <img width="160" height="160" src="./assets/icon.png" alt="PowerXSS">
+</div>
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+<div align="center">
+  <h1><b>PowerXSS</b></h1>
+  <p><i>面向 Apple Silicon Mac 的电池限充与实时功率分流工具（macOS 与裸机 Windows 11 ARM64）</i></p>
 
-面向 Apple Silicon Mac 的电池限充与实时功率分流工具，仓库 `main` 分支按 `macos/` 和 `windows/` 目录区分。
+  [![Build](https://github.com/KSLengYu/PowerXSS/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/KSLengYu/PowerXSS/actions/workflows/build.yml)
+  [![Release](https://img.shields.io/github/v/release/KSLengYu/PowerXSS?label=Releases)](https://github.com/KSLengYu/PowerXSS/releases/latest)
+  [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
+</div>
+
+<p align="center">
+  <a href="./README.md">English</a> | <b>简体中文</b>
+</p>
+
+仓库 `main` 分支按 `macos/` 和 `windows/` 目录区分。
+
+## 下载安装包
+
+| 安装包 | 适用平台 | 下载 |
+| :---: | :--- | :---: |
+| **PowerXSS-macOS-arm64.dmg** | Apple Silicon macOS（实测 macOS 26.6.2 Tahoe，旧版本未测） | [前往 Releases](https://github.com/KSLengYu/PowerXSS/releases/latest) / [直接下载](https://github.com/KSLengYu/PowerXSS/releases/latest/download/PowerXSS-macOS-arm64.dmg) |
+| **PowerXSS-Windows-ARM64.exe** | 裸机 Windows 11 ARM64 on Apple Silicon（单文件免安装） | [前往 Releases](https://github.com/KSLengYu/PowerXSS/releases/latest) / [直接下载](https://github.com/KSLengYu/PowerXSS/releases/latest/download/PowerXSS-Windows-ARM64.exe) |
+
+> [!NOTE]
+> macOS 安装包为本地 ad-hoc 签名、未经 Apple 公证。拖进「应用程序」后若提示无法打开，在终端执行一次 `xattr -cr /Applications/PowerXSS.app`。
 
 ## 目录
 
-- `macos/`：macOS 14+ 原生 SwiftUI 菜单栏应用（实测 macOS 26.6.2 Tahoe；`PowerUI.framework` 原生限充需 macOS 26.4+）。纯文字菜单栏读数、两列直连桑基图，以及可选 `com.powerxss.helper` v2 SMC 守护进程。
+- `macos/`：原生 SwiftUI 菜单栏应用（实测 macOS 26.6.2 Tahoe，旧版本未测；`PowerUI.framework` 原生限充需 macOS 26.4+）。纯文字菜单栏读数、两列直连桑基图，以及可选 `com.powerxss.helper` v2 SMC 守护进程。
 - `windows/`：面向裸机 Windows 11 ARM64 on Apple Silicon 的 Avalonia `11.3.17` / `.NET 10` 系统托盘应用，直连 `KSLengYu/win11-m1pro` 的 `AppleSmcGpio 0.7.9.0+`，并附可选 v4 驱动补丁。
 
 ## J316s 实测结果（M1 Pro 16 寸）
@@ -67,7 +90,7 @@ dotnet publish windows/src/PowerXSS.Windows/PowerXSS.Windows.csproj -c Release -
 
 - 只支持 Apple Silicon Mac；Intel 机型的 `BCLM` 未实现。
 - macOS 构建使用本地 ad-hoc 签名（`codesign --sign -`），未经 Apple 公证，拷贝到其他 Mac 时 Gatekeeper 会拦截隔离属性；如果你是自行构建或信任该程序，首次打开前执行 `xattr -cr /Applications/PowerXSS.app`。
-- 目前仅在 macOS 26.6.2 (Tahoe) 上实测，macOS 14/15 未上机验证（`PowerUI` 原生限充需 macOS 26.4+）。
+- 目前仅在 macOS 26.6.2 (Tahoe) 实测，更早版本的 macOS 未上机验证；macOS 26.4 以下不支持原生 `PowerUI` 限充（SMC helper 限充与功率分流不依赖 `PowerUI`，但未在旧系统上机验证）。
 - macOS 高能耗进程列表按 `proc_pid_rusage` 的 CPU 时间和唤醒次数估算，系统未公开单进程精确硬件瓦数。
 - `windows/driver-patch/applesmcgpio-powerxss-v4.patch` 只在主机端跑了 C 规划器单测（`19` 断言），还没有编译进签名版 `AppleSmcGpio.sys` 或上机实测。
 - 裸机 Windows 没有 `IOReport` 分项功率接口，芯片节点只显示 SMC `PHPC` 总值。

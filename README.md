@@ -1,12 +1,35 @@
-# PowerXSS
+<div align="center">
+  <img width="160" height="160" src="./assets/icon.png" alt="PowerXSS">
+</div>
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+<div align="center">
+  <h1><b>PowerXSS</b></h1>
+  <p><i>Battery charge-limit and live power-flow utility for Apple Silicon Macs (macOS &amp; bare-metal Windows 11 ARM64)</i></p>
 
-PowerXSS is a battery charge-limit and live power-flow utility for Apple Silicon Macs, split into `macos/` and `windows/` directories on `main`.
+  [![Build](https://github.com/KSLengYu/PowerXSS/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/KSLengYu/PowerXSS/actions/workflows/build.yml)
+  [![Release](https://img.shields.io/github/v/release/KSLengYu/PowerXSS?label=Releases)](https://github.com/KSLengYu/PowerXSS/releases/latest)
+  [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
+</div>
+
+<p align="center">
+  <b>English</b> | <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+PowerXSS is split into `macos/` and `windows/` directories on `main`.
+
+## Download
+
+| Package | Target | Download |
+| :---: | :--- | :---: |
+| **PowerXSS-macOS-arm64.dmg** | Apple Silicon macOS (tested on macOS 26.6.2 Tahoe; older versions untested) | [Releases](https://github.com/KSLengYu/PowerXSS/releases/latest) / [Direct Download](https://github.com/KSLengYu/PowerXSS/releases/latest/download/PowerXSS-macOS-arm64.dmg) |
+| **PowerXSS-Windows-ARM64.exe** | Bare-metal Windows 11 ARM64 on Apple Silicon (single-file) | [Releases](https://github.com/KSLengYu/PowerXSS/releases/latest) / [Direct Download](https://github.com/KSLengYu/PowerXSS/releases/latest/download/PowerXSS-Windows-ARM64.exe) |
+
+> [!NOTE]
+> macOS builds are ad-hoc signed and not notarized. After dragging `PowerXSS.app` to `/Applications`, run `xattr -cr /Applications/PowerXSS.app` once if Gatekeeper blocks first launch.
 
 ## Directories
 
-- `macos/`: native SwiftUI menu bar app for macOS 14+ (tested on macOS 26.6.2 Tahoe; `PowerUI.framework` native limit requires macOS 26.4+). Text-only menu bar readout, two-column direct Sankey diagram, and optional `com.powerxss.helper` v2 SMC daemon.
+- `macos/`: native SwiftUI menu bar app (tested on macOS 26.6.2 Tahoe; older versions untested; native `PowerUI.framework` limit requires macOS 26.4+). Text-only menu bar readout, two-column direct Sankey diagram, and optional `com.powerxss.helper` v2 SMC daemon.
 - `windows/`: Avalonia `11.3.17` / `.NET 10` system tray app for bare-metal Windows 11 ARM64 on Apple Silicon, talking directly to `AppleSmcGpio 0.7.9.0+` from `KSLengYu/win11-m1pro`, plus an optional v4 driver patch.
 
 ## What works on J316s (M1 Pro 16-inch)
@@ -67,7 +90,7 @@ Optional driver patch for `KSLengYu/win11-m1pro` (`CHTE`/`CHIE`/`ACLC` writes on
 
 - Apple Silicon only; Intel `BCLM` is not implemented.
 - macOS builds are ad-hoc signed (`codesign --sign -`) and not notarized by Apple, so Gatekeeper blocks quarantined copies transferred from another Mac. If you built the app yourself or trust the binary, clear the quarantine attribute before first launch with `xattr -cr /Applications/PowerXSS.app`.
-- Only macOS 26.6.2 (Tahoe) has been tested on hardware; older macOS 14/15 builds have not been verified yet (`PowerUI` native limit requires macOS 26.4+).
+- Tested on macOS 26.6.2 (Tahoe) only; older macOS versions are untested. On macOS < 26.4, the native `PowerUI` limit is unavailable (the SMC helper limit and power-flow view do not rely on `PowerUI`, though they have not been verified on older macOS releases).
 - macOS per-process energy ranking estimates from `proc_pid_rusage` CPU time and wakeups; macOS does not expose exact per-process hardware watts.
 - `windows/driver-patch/applesmcgpio-powerxss-v4.patch` passed host C planner checks (`19` assertions) and has not been compiled into a signed `AppleSmcGpio.sys` or tested on hardware yet.
 - Bare-metal Windows has no `IOReport` breakdown for P/E/GPU/DRAM/ANE watts, so the chip node shows SMC `PHPC` only.
