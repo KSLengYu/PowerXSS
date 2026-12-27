@@ -1,0 +1,85 @@
+# PowerXSS
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+PowerXSS is a battery charge-limit and live power-flow utility for Apple Silicon Macs, split into `macos/` and `windows/` directories on `main`.
+
+## Directories
+
+- `macos/`: native SwiftUI menu bar app for macOS 14+ (tested on macOS 26.6.2 Tahoe; `PowerUI.framework` native limit requires macOS 26.4+). Text-only menu bar readout, two-column direct Sankey diagram, and optional `com.powerxss.helper` v2 SMC daemon.
+- `windows/`: Avalonia `11.3.17` / `.NET 10` system tray app for bare-metal Windows 11 ARM64 on Apple Silicon, talking directly to `AppleSmcGpio 0.7.9.0+` from `KSLengYu/win11-m1pro`, plus an optional v4 driver patch.
+
+## What works on J316s (M1 Pro 16-inch)
+
+### macOS
+
+- Two-column direct Sankey flow: adapter and battery discharge directly to SoC (`CPU` P/E clusters, `GPU`, `DRAM`, `ANE` via `IOReport`), built-in display (`PDBR`), board/other, and battery charge. Click nodes for PD profiles or 3-cell voltage delta.
+- Dual charge-limit engines: native `PowerUI.framework` (`80-100%`, 5% steps, no root) and hardware SMC (`20-100%`, 1% step via `com.powerxss.helper` writing allowlisted `CHTE`/`CHIE`/`ACLC`).
+- Protection and automation: sailing mode hysteresis (charge to the limit, then let it drift down before recharging), auto-discharge above limit, clamshell discharge toggle, thermal pause/resume hysteresis (3°C), prevent-sleep until limit, raw hardware percentage mode (`BRSC` / raw mAh), 5-stage calibration FSM, weekday schedules, and `powerxss://` URL actions.
+- Verified with `build.sh` (`8.13s`, 0 warnings) and `test.sh` (14 C safety assertions, Swift logic tests, `com.powerxss.helper --probe` returning `OK v2 chgCap=ok adpCap=ok ledCap=ok`, and 6 `--self-test-live` checks).
+
+### Windows 11 ARM64 (bare metal)
+
+- Connects directly to `GUID_DEVINTERFACE_APPLE_SMC` (`7f3ea6f2-96a4-4c0f-b6a8-2a8a55e0be26`) via `IOCTL 0x00480008`, `DIAG_VERSION = 3` (24-byte input, 80-byte output), no separate background service needed.
+- Live read-only probe reported `SessionUp=True`, `Keys=2052`, `CHTE/CHIE/ACLC/CHLS/CHLT`, `PSTR/PDTR/PHPC/PDBR`, `BCF0` (`B0RM=BE`), battery telemetry, temps, and both fans (`F0`, `F1`).
+- Charge limit via existing `FN 7` (`CHLS`), sailing mode hysteresis, thermal pause/resume hysteresis, 5-stage calibration FSM, weekday schedules, `powercfg` scheme switcher, `HKCU` launch-at-login, process CPU-delta list, and JSONL health history under `%LOCALAPPDATA%\PowerXSS\`.
+- Falls back to `GUID_DEVICE_BATTERY` + `GetSystemPowerStatus` when `AppleSmcGpio` is absent, and falls back to `GENERIC_READ` if non-elevated.
+- Verified with `PowerXSS.Tests` (`38` assertions), live read-only probe, and single-file ARM64 publish (~44 MiB **PowerXSS.exe**).
+
+## macOS privileged helper
+
+`com.powerxss.helper` is optional and only needed for hardware SMC mode (`20-100%`). Native `PowerUI.framework` mode (`80-100%`) runs without root or any daemon.
+
+- Install: click the install button in the Control or Settings tab. It installs `/Library/PrivilegedHelperTools/com.powerxss.helper` and `/Library/LaunchDaemons/com.powerxss.helper.plist` via macOS administrator prompt.
+- Uninstall and reset: click the reset-and-uninstall button in Settings, or run:
+
+```bash
+sudo /Library/PrivilegedHelperTools/com.powerxss.helper --reset-now
+sudo launchctl bootout system /Library/LaunchDaemons/com.powerxss.helper.plist
+sudo rm -f /Library/LaunchDaemons/com.powerxss.helper.plist /Library/PrivilegedHelperTools/com.powerxss.helper /var/run/com.powerxss.helper.sock
+```
+
+- What happens if it quits or crashes: with `Release on quit` enabled (default), exiting the app writes normal-charging defaults back to `CHTE`/`CHIE`/`ACLC`. If the helper crashes while charging is inhibited, the SMC keeps the last written state until you run `--reset-now`, restart the app, or reboot the Mac.
+
+## Build and test
+
+macOS:
+
+```bash
+cd macos
+chmod +x build.sh test.sh
+./build.sh
+./test.sh
+open dist/PowerXSS.app
+```
+
+Windows 11 ARM64:
+
+```powershell
+dotnet run --project windows/tests/PowerXSS.Tests/PowerXSS.Tests.csproj -c Release
+dotnet run --project windows/tests/PowerXSS.Tests/PowerXSS.Tests.csproj -c Release -- --live-probe
+dotnet publish windows/src/PowerXSS.Windows/PowerXSS.Windows.csproj -c Release -r win-arm64 --self-contained true -p:PublishSingleFile=true -o dist/win-arm64
+```
+
+Optional driver patch for `KSLengYu/win11-m1pro` (`CHTE`/`CHIE`/`ACLC` writes on `J316s` Tahoe firmware): see `windows/driver-patch/README.md`.
+
+## Limitations
+
+- Apple Silicon only; Intel `BCLM` is not implemented.
+- macOS builds are ad-hoc signed (`codesign --sign -`) and not notarized by Apple, so Gatekeeper blocks quarantined copies transferred from another Mac. If you built the app yourself or trust the binary, clear the quarantine attribute before first launch with `xattr -cr /Applications/PowerXSS.app`.
+- Only macOS 26.6.2 (Tahoe) has been tested on hardware; older macOS 14/15 builds have not been verified yet (`PowerUI` native limit requires macOS 26.4+).
+- macOS per-process energy ranking estimates from `proc_pid_rusage` CPU time and wakeups; macOS does not expose exact per-process hardware watts.
+- `windows/driver-patch/applesmcgpio-powerxss-v4.patch` passed host C planner checks (`19` assertions) and has not been compiled into a signed `AppleSmcGpio.sys` or tested on hardware yet.
+- Bare-metal Windows has no `IOReport` breakdown for P/E/GPU/DRAM/ANE watts, so the chip node shows SMC `PHPC` only.
+- On stock `AppleSmcGpio 0.7.9.0`, `CHLS` drives discharge above limit; finer `CHTE`/`CHIE`/`ACLC` control requires the v4 driver patch.
+- Fan speed control stays in `AppleSmcGpio` / `smc-fan-ctl`; PowerXSS only displays live RPM.
+
+## Credits
+
+- [luyexuan0319/PowerSankey](https://github.com/luyexuan0319/PowerSankey): UI inspiration for the live power Sankey layout (no code ported).
+- [KSLengYu/win11-m1pro](https://github.com/KSLengYu/win11-m1pro) and [aurora-silicon/Glass](https://github.com/aurora-silicon/Glass): Windows `AppleSmcGpio` driver and IOCTL ABI.
+- [Asahi Linux macsmc](https://github.com/AsahiLinux/linux): public SMC key documentation and naming reference only (no GPL code copied).
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

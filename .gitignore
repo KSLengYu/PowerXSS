@@ -1,0 +1,23 @@
+# .NET / Avalonia
+bin/
+obj/
+dist/
+*.exe
+*.dll
+*.pdb
+*.user
+*.suo
+.vs/
+.idea/
+
+# Swift / macOS
+.build/
+.swiftpm/
+*.app
+*.dSYM/
+
+# Archives & OS files
+*.tar.gz
+*.zip
+.DS_Store
+Thumbs.db

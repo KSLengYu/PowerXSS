@@ -1,0 +1,85 @@
+# PowerXSS
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+面向 Apple Silicon Mac 的电池限充与实时功率分流工具，仓库 `main` 分支按 `macos/` 和 `windows/` 目录区分。
+
+## 目录
+
+- `macos/`：macOS 14+ 原生 SwiftUI 菜单栏应用（实测 macOS 26.6.2 Tahoe；`PowerUI.framework` 原生限充需 macOS 26.4+）。纯文字菜单栏读数、两列直连桑基图，以及可选 `com.powerxss.helper` v2 SMC 守护进程。
+- `windows/`：面向裸机 Windows 11 ARM64 on Apple Silicon 的 Avalonia `11.3.17` / `.NET 10` 系统托盘应用，直连 `KSLengYu/win11-m1pro` 的 `AppleSmcGpio 0.7.9.0+`，并附可选 v4 驱动补丁。
+
+## J316s 实测结果（M1 Pro 16 寸）
+
+### macOS
+
+- 两列直连桑基图：电源和电池放电直接连向芯片（经 `IOReport` 拆出 `CPU` P/E 核、`GPU`、`DRAM`、`ANE`）、内建屏幕（`PDBR`）、主板其余负载和充入电池；点击节点展开 PD 握手档位或 3 串电芯压差。
+- 双限充引擎：系统原生 `PowerUI.framework`（`80-100%`，5% 一档，免 root）和硬件 SMC（`20-100%`，1% 步进，经 `com.powerxss.helper` 写入白名单 `CHTE`/`CHIE`/`ACLC`）。
+- 保护与自动化：航行模式回差（充到上限停止，掉到下限后再回充）、高于上限自动放电、合盖放电开关、高温停充与 3°C 降温迟滞、达上限前防休眠、按硬件真实电量（`BRSC` / Raw mAh）控制、5 步校准状态机、工作日定时计划以及 `powerxss://` URL 动作。
+- 已通过 `build.sh`（`8.13s`，0 警告）和 `test.sh`（14 项 C 安全断言、Swift 逻辑测试、`com.powerxss.helper --probe` 返回 `OK v2 chgCap=ok adpCap=ok ledCap=ok`，6 项 `--self-test-live`）。
+
+### Windows 11 ARM64（裸机）
+
+- 直连 `GUID_DEVINTERFACE_APPLE_SMC`（`7f3ea6f2-96a4-4c0f-b6a8-2a8a55e0be26`），`IOCTL 0x00480008`，`DIAG_VERSION = 3`（请求 24 字节，响应 80 字节），不需要额外安装后台服务。
+- 只读探针返回 `SessionUp=True`，`Keys=2052`，读出 `CHTE/CHIE/ACLC/CHLS/CHLT`、`PSTR/PDTR/PHPC/PDBR`、`BCF0`（`B0RM=BE`）、电池遥测、温度及双风扇（`F0`/`F1`）。
+- 支持调用现有 `FN 7`（`CHLS`）限充、航行模式回差、高温停充迟滞、5 步校准状态机、工作日定时计划、`powercfg` 电源模式切换、`HKCU` 开机自启、进程 CPU 增量列表和 `%LOCALAPPDATA%\PowerXSS\` 下的 JSONL 健康历史。
+- 检测不到 `AppleSmcGpio` 时回退 `GUID_DEVICE_BATTERY` + `GetSystemPowerStatus`；非管理员打开失败时回退 `GENERIC_READ` 只读句柄。
+- 已通过 `PowerXSS.Tests`（`38` 断言）和真机只读探针，ARM64 单文件 **PowerXSS.exe** 约 44 MiB。
+
+## macOS 特权守护进程
+
+`com.powerxss.helper` 为可选组件，仅在启用硬件 SMC 模式（`20-100%`）时使用。系统原生 `PowerUI.framework` 模式（`80-100%`）免 root、无需安装守护进程。
+
+- 安装：在「控制」或「设置」页点击安装按钮，经系统管理员授权后写入 `/Library/PrivilegedHelperTools/com.powerxss.helper` 和 `/Library/LaunchDaemons/com.powerxss.helper.plist`。
+- 卸载与复位：在「设置」页点击「重置并卸载特权组件」，或手动执行：
+
+```bash
+sudo /Library/PrivilegedHelperTools/com.powerxss.helper --reset-now
+sudo launchctl bootout system /Library/LaunchDaemons/com.powerxss.helper.plist
+sudo rm -f /Library/LaunchDaemons/com.powerxss.helper.plist /Library/PrivilegedHelperTools/com.powerxss.helper /var/run/com.powerxss.helper.sock
+```
+
+- 退出或异常时的行为：默认开启「退出时自动解除硬件限充锁定」，正常退出会将 `CHTE`/`CHIE`/`ACLC` 恢复为正常充电；若 helper 在停充状态意外崩溃，SMC 会保持最后一次写入的状态，执行 `--reset-now`、重启 App 或重启 Mac 即可恢复，不会永久锁死。
+
+## 构建与测试
+
+macOS：
+
+```bash
+cd macos
+chmod +x build.sh test.sh
+./build.sh
+./test.sh
+open dist/PowerXSS.app
+```
+
+Windows 11 ARM64：
+
+```powershell
+dotnet run --project windows/tests/PowerXSS.Tests/PowerXSS.Tests.csproj -c Release
+dotnet run --project windows/tests/PowerXSS.Tests/PowerXSS.Tests.csproj -c Release -- --live-probe
+dotnet publish windows/src/PowerXSS.Windows/PowerXSS.Windows.csproj -c Release -r win-arm64 --self-contained true -p:PublishSingleFile=true -o dist/win-arm64
+```
+
+面向 `KSLengYu/win11-m1pro` 的可选驱动补丁（解锁 `J316s` Tahoe 固件上的 `CHTE`/`CHIE`/`ACLC` 写入）见 `windows/driver-patch/README.md`。
+
+## 局限
+
+- 只支持 Apple Silicon Mac；Intel 机型的 `BCLM` 未实现。
+- macOS 构建使用本地 ad-hoc 签名（`codesign --sign -`），未经 Apple 公证，拷贝到其他 Mac 时 Gatekeeper 会拦截隔离属性；如果你是自行构建或信任该程序，首次打开前执行 `xattr -cr /Applications/PowerXSS.app`。
+- 目前仅在 macOS 26.6.2 (Tahoe) 上实测，macOS 14/15 未上机验证（`PowerUI` 原生限充需 macOS 26.4+）。
+- macOS 高能耗进程列表按 `proc_pid_rusage` 的 CPU 时间和唤醒次数估算，系统未公开单进程精确硬件瓦数。
+- `windows/driver-patch/applesmcgpio-powerxss-v4.patch` 只在主机端跑了 C 规划器单测（`19` 断言），还没有编译进签名版 `AppleSmcGpio.sys` 或上机实测。
+- 裸机 Windows 没有 `IOReport` 分项功率接口，芯片节点只显示 SMC `PHPC` 总值。
+- `AppleSmcGpio 0.7.9.0` 下高于上限时由 `CHLS` 驱动放电；更细的 `CHTE`/`CHIE`/`ACLC` 控制需要合入 v4 补丁。
+- 风扇转速控制仍留在 `AppleSmcGpio` / `smc-fan-ctl`，本工具只显示当前 RPM。
+
+## 致谢
+
+- [luyexuan0319/PowerSankey](https://github.com/luyexuan0319/PowerSankey)：实时功率桑基图布局灵感来源（未移植代码）。
+- [KSLengYu/win11-m1pro](https://github.com/KSLengYu/win11-m1pro) 与 [aurora-silicon/Glass](https://github.com/aurora-silicon/Glass)：Windows `AppleSmcGpio` 驱动与 IOCTL ABI。
+- [Asahi Linux macsmc](https://github.com/AsahiLinux/linux)：仅参考公开 SMC 键值文档与命名，未复制 GPL 代码。
+
+## 许可证
+
+Apache-2.0，见 [LICENSE](LICENSE)。

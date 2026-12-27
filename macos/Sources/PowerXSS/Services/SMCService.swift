@@ -1,0 +1,218 @@
+import Foundation
+import IOKit
+
+/// Direct read-only AppleSMC telemetry reader for Apple Silicon.
+/// Verified against M1 Pro on macOS 26.6.2 (struct size = 80, IEEE754 LE floats & LE integers).
+public final class SMCService: @unchecked Sendable {
+    private struct Vers {
+        var major: UInt8 = 0; var minor: UInt8 = 0; var build: UInt8 = 0; var reserved: UInt8 = 0
+        var release: UInt16 = 0
+    }
+    private struct PLimit {
+        var version: UInt16 = 0; var length: UInt16 = 0
+        var cpu: UInt32 = 0; var gpu: UInt32 = 0; var mem: UInt32 = 0
+    }
+    private struct KeyInfo {
+        var dataSize: UInt32 = 0
+        var dataType: UInt32 = 0
+        var dataAttributes: UInt8 = 0
+    }
+    private struct Param {
+        var key: UInt32 = 0
+        var vers = Vers()
+        var pLimit = PLimit()
+        var keyInfo = KeyInfo()
+        var padding: UInt16 = 0
+        var result: UInt8 = 0
+        var status: UInt8 = 0
+        var data8: UInt8 = 0
+        var data32: UInt32 = 0
+        var bytes: (
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8
+        ) = (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+    }
+
+    public struct SMCTelemetry {
+        public var systemTotalW: Double?      // PSTR
+        public var adapterInW: Double?        // PDTR
+        public var chipPackageW: Double?      // PHPC
+        public var displayW: Double?          // PDBR
+        public var fanW: Double?              // Pb0f
+        public var adapterV: Double?          // VD0R
+        public var adapterA: Double?          // ID0R
+        public var batteryVoltageMV: Int?     // B0AV (LE ui16)
+        public var batteryCurrentMA: Int?     // B0AC (LE si16)
+        public var tempsC: [Double] = []      // TB0T, TB1T, TB2T
+        public var hardwarePercent: Int?      // BRSC
+        public var uiPercent: Int?            // BUIC
+        public var acWirePresent: Bool?       // AC-W > 0
+        public var nativeLimitPercent: Int?   // CHLT[0] when CHLT[1] != 0
+        public var magSafeLED: UInt8?         // ACLC
+        public var hasCHTE: Bool = false
+        public var hasCHIE: Bool = false
+        public var hasACLC: Bool = false
+        public var chteActive: Bool = false
+        public var chieActive: Bool = false
+    }
+
+    private let lock = NSLock()
+    private var connection: io_connect_t = 0
+    private var infoCache: [UInt32: KeyInfo?] = [:]
+
+    public init() {
+        openIfNeeded()
+    }
+
+    deinit {
+        if connection != 0 {
+            IOServiceClose(connection)
+        }
+    }
+
+    private func openIfNeeded() {
+        guard connection == 0 else { return }
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+        guard svc != 0 else { return }
+        defer { IOObjectRelease(svc) }
+        var conn: io_connect_t = 0
+        if IOServiceOpen(svc, mach_task_self_, 0, &conn) == KERN_SUCCESS {
+            connection = conn
+        }
+    }
+
+    private static func fourCC(_ s: String) -> UInt32 {
+        var r: UInt32 = 0
+        for b in s.utf8.prefix(4) { r = (r << 8) | UInt32(b) }
+        return r
+    }
+
+    private static func typeString(_ v: UInt32) -> String {
+        let b: [UInt8] = [
+            UInt8((v >> 24) & 0xFF),
+            UInt8((v >> 16) & 0xFF),
+            UInt8((v >> 8) & 0xFF),
+            UInt8(v & 0xFF)
+        ]
+        return String(bytes: b, encoding: .ascii) ?? ""
+    }
+
+    private func keyInfo(for code: UInt32) -> KeyInfo? {
+        if let cached = infoCache[code] {
+            return cached
+        }
+        guard connection != 0 else { return nil }
+        var input = Param()
+        var output = Param()
+        input.key = code
+        input.data8 = 9 // kSMCGetKeyInfo
+        var outSize = MemoryLayout<Param>.size
+        let kr = IOConnectCallStructMethod(connection, 2, &input, MemoryLayout<Param>.size, &output, &outSize)
+        if kr == KERN_SUCCESS && output.result == 0 && output.keyInfo.dataSize > 0 && output.keyInfo.dataSize <= 32 {
+            infoCache[code] = output.keyInfo
+            return output.keyInfo
+        }
+        infoCache[code] = Optional<KeyInfo>.none
+        return nil
+    }
+
+    private func readRaw(_ key: String) -> (info: KeyInfo, bytes: [UInt8])? {
+        let code = Self.fourCC(key)
+        guard let info = keyInfo(for: code), connection != 0 else { return nil }
+        var input = Param()
+        var output = Param()
+        input.key = code
+        input.keyInfo.dataSize = info.dataSize
+        input.data8 = 5 // kSMCReadKey
+        var outSize = MemoryLayout<Param>.size
+        let kr = IOConnectCallStructMethod(connection, 2, &input, MemoryLayout<Param>.size, &output, &outSize)
+        guard kr == KERN_SUCCESS && output.result == 0 else { return nil }
+        let arr = withUnsafeBytes(of: output.bytes) { Array($0.prefix(Int(info.dataSize))) }
+        return (info, arr)
+    }
+
+    private func readFloat(_ key: String) -> Double? {
+        guard let (info, bytes) = readRaw(key) else { return nil }
+        let t = Self.typeString(info.dataType)
+        if t == "flt " && bytes.count == 4 {
+            let f = bytes.withUnsafeBytes { $0.load(as: Float.self) }
+            guard f.isFinite else { return nil }
+            return Double(f)
+        }
+        return nil
+    }
+
+    private func readUInt8(_ key: String) -> UInt8? {
+        guard let (_, bytes) = readRaw(key), let first = bytes.first else { return nil }
+        return first
+    }
+
+    private func readInt8(_ key: String) -> Int8? {
+        guard let (_, bytes) = readRaw(key), let first = bytes.first else { return nil }
+        return Int8(bitPattern: first)
+    }
+
+    private func readUInt16LE(_ key: String) -> Int? {
+        guard let (_, bytes) = readRaw(key), bytes.count >= 2 else { return nil }
+        let v = UInt16(bytes[0]) | (UInt16(bytes[1]) << 8)
+        return Int(v)
+    }
+
+    private func readInt16LE(_ key: String) -> Int? {
+        guard let (_, bytes) = readRaw(key), bytes.count >= 2 else { return nil }
+        let u = UInt16(bytes[0]) | (UInt16(bytes[1]) << 8)
+        return Int(Int16(bitPattern: u))
+    }
+
+    public func sample() -> SMCTelemetry {
+        lock.lock()
+        defer { lock.unlock() }
+        openIfNeeded()
+
+        var out = SMCTelemetry()
+        out.systemTotalW = readFloat("PSTR")
+        out.adapterInW = readFloat("PDTR")
+        out.chipPackageW = readFloat("PHPC")
+        out.displayW = readFloat("PDBR")
+        out.fanW = readFloat("Pb0f")
+        out.adapterV = readFloat("VD0R")
+        out.adapterA = readFloat("ID0R")
+        out.batteryVoltageMV = readUInt16LE("B0AV")
+        out.batteryCurrentMA = readInt16LE("B0AC")
+
+        for tk in ["TB0T", "TB1T", "TB2T"] {
+            if let t = readFloat(tk), t > 0, t < 100 {
+                out.tempsC.append(t)
+            }
+        }
+        if let brsc = readUInt8("BRSC"), brsc <= 100 { out.hardwarePercent = Int(brsc) }
+        if let buic = readUInt8("BUIC"), buic <= 100 { out.uiPercent = Int(buic) }
+        if let acw = readInt8("AC-W") { out.acWirePresent = acw > 0 }
+
+        if let (_, chlt) = readRaw("CHLT"), chlt.count >= 2 {
+            let lim = Int(chlt[0])
+            let active = chlt[1] != 0
+            if active && (50...100).contains(lim) {
+                out.nativeLimitPercent = lim
+            } else if lim == 100 || !active {
+                out.nativeLimitPercent = 100
+            }
+        }
+
+        if let (_, chte) = readRaw("CHTE"), chte.count == 4 {
+            out.hasCHTE = true
+            out.chteActive = (chte[0] != 0)
+        }
+        if let (_, chie) = readRaw("CHIE"), chie.count == 1 {
+            out.hasCHIE = true
+            out.chieActive = (chie[0] & 0x08) != 0
+        }
+        if let aclc = readUInt8("ACLC") {
+            out.hasACLC = true
+            out.magSafeLED = aclc
+        }
+        return out
+    }
+}
