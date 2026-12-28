@@ -17,6 +17,27 @@
 
 仓库 `main` 分支按 `macos/` 和 `windows/` 目录区分。
 
+<div align="center">
+  <table>
+    <tr>
+      <td align="center">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/preview-macos-dark.png">
+          <img src="./assets/preview-macos.png" width="320" alt="PowerXSS macOS">
+        </picture><br />
+        <sub><b>macOS</b>（Apple Silicon）</sub>
+      </td>
+      <td align="center">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/preview-windows-dark.png">
+          <img src="./assets/preview-windows.png" width="320" alt="PowerXSS Windows 11 ARM64">
+        </picture><br />
+        <sub><b>Windows 11 ARM64</b>（裸机）</sub>
+      </td>
+    </tr>
+  </table>
+</div>
+
 ## 下载安装包
 
 | 安装包 | 适用平台 | 下载 |

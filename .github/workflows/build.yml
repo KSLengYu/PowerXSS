@@ -65,7 +65,7 @@ jobs:
             -o dist/win-arm64
           cp dist/win-arm64/PowerXSS.exe PowerXSS-Windows-ARM64.exe
           file PowerXSS-Windows-ARM64.exe
-          file PowerXSS-Windows-ARM64.exe | grep -q "Aarch64"
+          file PowerXSS-Windows-ARM64.exe | grep -qiE "Aarch64|ARM64"
 
       - uses: actions/upload-artifact@v4
         with:

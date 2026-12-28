@@ -33,7 +33,7 @@ public sealed class SankeyCanvasControl : Control
 
     public SankeyCanvasControl()
     {
-        Height = 152;
+        Height = 170;
         Cursor = new Cursor(StandardCursorType.Hand);
     }
 
@@ -149,9 +149,6 @@ public sealed class SankeyCanvasControl : Control
         double rightX = size.Width - 96 - barW;
         double usableH = Math.Max(80, size.Height - padTop - padBottom);
         double totalW = Math.Max(0.5, _graph.TotalBusW);
-        double maxSpan = usableH * 0.78;
-        double pxPerWatt = maxSpan / totalW;
-        double BarH(double w) => Math.Max(10, Math.Min(maxSpan, w * pxPerWatt));
 
         var leftSpecs = new List<(SankeyNodeID, string, double, Color)>();
         if (_graph.AdapterInW > 0.05)
@@ -169,18 +166,67 @@ public sealed class SankeyCanvasControl : Control
 
         List<NodeLayout> Stack(List<(SankeyNodeID Id, string Title, double Watts, Color Color)> specs, double x, bool isLeft)
         {
-            double gap = specs.Count > 1 ? 14 : 0;
-            var heights = specs.Select(s => BarH(s.Watts)).ToList();
-            double colH = heights.Sum() + gap * Math.Max(0, specs.Count - 1);
+            int count = specs.Count;
+            if (count == 0) return new List<NodeLayout>();
+
+            double gap = count > 1 ? 14 : 0;
+            double totalGaps = gap * Math.Max(0, count - 1);
+            const double minBarH = 8;
+            double maxBarsBudget = Math.Max(count * minBarH, usableH - totalGaps);
+            double targetSpan = Math.Min(maxBarsBudget, usableH * 0.78);
+            var heights = specs.Select(s => Math.Max(10.0, (s.Watts / totalW) * targetSpan)).ToList();
+            if (heights.Sum() > maxBarsBudget)
+            {
+                double colTotalW = Math.Max(0.01, specs.Sum(s => Math.Max(0.0, s.Watts)));
+                double flexBudget = Math.Max(0.0, maxBarsBudget - count * minBarH);
+                heights = specs.Select(s => minBarH + flexBudget * (Math.Max(0.0, s.Watts) / colTotalW)).ToList();
+            }
+
+            double colH = heights.Sum() + totalGaps;
             double curY = padTop + Math.Max(0, (usableH - colH) * 0.5);
-            var list = new List<NodeLayout>();
-            for (int i = 0; i < specs.Count; i++)
+            var bars = new List<Rect>(count);
+            for (int i = 0; i < count; i++)
+            {
+                bars.Add(new Rect(x, curY, barW, heights[i]));
+                curY += heights[i] + gap;
+            }
+
+            const double minPitch = 31;
+            const double minLabelY = 16;
+            double maxLabelY = Math.Max(minLabelY, size.Height - 16);
+            var labelYs = bars.Select(b => b.Center.Y).ToList();
+            if (count > 1)
+            {
+                labelYs[0] = Math.Max(minLabelY, labelYs[0]);
+                for (int i = 1; i < count; i++)
+                    labelYs[i] = Math.Max(labelYs[i], labelYs[i - 1] + minPitch);
+                if (labelYs[count - 1] > maxLabelY)
+                {
+                    labelYs[count - 1] = maxLabelY;
+                    for (int i = count - 2; i >= 0; i--)
+                        labelYs[i] = Math.Min(labelYs[i], labelYs[i + 1] - minPitch);
+                }
+                if (labelYs[0] < minLabelY)
+                {
+                    labelYs[0] = minLabelY;
+                    for (int i = 1; i < count; i++)
+                        labelYs[i] = Math.Max(labelYs[i], labelYs[i - 1] + minPitch);
+                }
+            }
+            else
+            {
+                labelYs[0] = Math.Min(maxLabelY, Math.Max(minLabelY, labelYs[0]));
+            }
+
+            var list = new List<NodeLayout>(count);
+            for (int i = 0; i < count; i++)
             {
                 var sp = specs[i];
-                var bar = new Rect(x, curY, barW, heights[i]);
-                var hit = isLeft ? new Rect(bar.Left - 83, bar.Center.Y - 17, 80, 34) : new Rect(bar.Right + 3, bar.Center.Y - 17, 84, 34);
+                var bar = bars[i];
+                var hit = isLeft
+                    ? new Rect(bar.Left - 83, labelYs[i] - 15, 80, 30)
+                    : new Rect(bar.Right + 3, labelYs[i] - 15, 84, 30);
                 list.Add(new NodeLayout(sp.Id, sp.Title, sp.Watts, bar, hit, isLeft, sp.Color));
-                curY += heights[i] + gap;
             }
             return list;
         }

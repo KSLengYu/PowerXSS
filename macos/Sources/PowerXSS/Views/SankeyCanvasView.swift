@@ -28,6 +28,7 @@ public struct SankeyCanvasView: View {
         let title: String
         let watts: Double
         let rect: CGRect
+        let labelY: CGFloat
         let color: Color
     }
 
@@ -46,7 +47,7 @@ public struct SankeyCanvasView: View {
                     }
                 }
             }
-            .frame(height: 152)
+            .frame(height: 176)
 
             if let sel = selectedNode {
                 Divider().opacity(0.45)
@@ -72,12 +73,6 @@ public struct SankeyCanvasView: View {
         let rightX: CGFloat = size.width - 96 - barW
 
         let totalW = max(0.5, graph.totalBusW)
-        let maxBarSpan = usableH * 0.78
-        let pxPerWatt = maxBarSpan / CGFloat(totalW)
-
-        func barHeight(_ w: Double) -> CGFloat {
-            max(10, min(maxBarSpan, CGFloat(w) * pxPerWatt))
-        }
 
         // Left column: Adapter and/or Battery Source
         var leftSpecs: [(SankeyNodeID, String, Double, Color)] = []
@@ -108,21 +103,65 @@ public struct SankeyCanvasView: View {
         }
 
         func stackColumn(_ specs: [(SankeyNodeID, String, Double, Color)], x: CGFloat) -> [NodeLayout] {
-            let gap: CGFloat = specs.count > 1 ? 14 : 0
-            let heights = specs.map { barHeight($0.2) }
-            let totalColH = heights.reduce(0, +) + gap * CGFloat(max(0, specs.count - 1))
+            let count = specs.count
+            guard count > 0 else { return [] }
+            let gap: CGFloat = count > 1 ? 14 : 0
+            let totalGaps = gap * CGFloat(max(0, count - 1))
+            let minBarH: CGFloat = 8
+            let maxBarsBudget = max(CGFloat(count) * minBarH, usableH - totalGaps)
+            let targetSpan = min(maxBarsBudget, usableH * 0.78)
+            var heights = specs.map { max(10.0, CGFloat($0.2 / totalW) * targetSpan) }
+            let rawSum = heights.reduce(0, +)
+            if rawSum > maxBarsBudget {
+                let colTotalW = max(0.01, specs.reduce(0.0) { $0 + max(0.0, $1.2) })
+                let flexBudget = max(0, maxBarsBudget - CGFloat(count) * minBarH)
+                heights = specs.map { minBarH + flexBudget * CGFloat(max(0.0, $0.2) / colTotalW) }
+            }
+
+            let totalColH = heights.reduce(0, +) + totalGaps
             var curY = padTop + max(0, (usableH - totalColH) * 0.5)
+            var rects: [CGRect] = []
+            for h in heights {
+                rects.append(CGRect(x: x, y: curY, width: barW, height: h))
+                curY += h + gap
+            }
+
+            // Two-pass vertical anti-overlap relaxation for labels
+            let minPitch: CGFloat = 31
+            let minLabelY: CGFloat = 16
+            let maxLabelY = max(minLabelY, size.height - 16)
+            var labelYs = rects.map { $0.midY }
+            if count > 1 {
+                labelYs[0] = max(minLabelY, labelYs[0])
+                for i in 1..<count {
+                    labelYs[i] = max(labelYs[i], labelYs[i - 1] + minPitch)
+                }
+                if labelYs[count - 1] > maxLabelY {
+                    labelYs[count - 1] = maxLabelY
+                    for i in stride(from: count - 2, through: 0, by: -1) {
+                        labelYs[i] = min(labelYs[i], labelYs[i + 1] - minPitch)
+                    }
+                }
+                if labelYs[0] < minLabelY {
+                    labelYs[0] = minLabelY
+                    for i in 1..<count {
+                        labelYs[i] = max(labelYs[i], labelYs[i - 1] + minPitch)
+                    }
+                }
+            } else {
+                labelYs[0] = min(maxLabelY, max(minLabelY, labelYs[0]))
+            }
+
             var out: [NodeLayout] = []
             for (idx, sp) in specs.enumerated() {
-                let h = heights[idx]
                 out.append(NodeLayout(
                     id: sp.0,
                     title: sp.1,
                     watts: sp.2,
-                    rect: CGRect(x: x, y: curY, width: barW, height: h),
+                    rect: rects[idx],
+                    labelY: labelYs[idx],
                     color: sp.3
                 ))
-                curY += h + gap
             }
             return out
         }
@@ -251,7 +290,7 @@ public struct SankeyCanvasView: View {
                     .foregroundStyle(.primary)
             }
             .padding(.horizontal, 5)
-            .padding(.vertical, 3)
+            .padding(.vertical, 2)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(isSelected ? Color.primary.opacity(0.08) : Color.clear)
@@ -259,10 +298,10 @@ public struct SankeyCanvasView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(width: isLeft ? 80 : 84, height: 34, alignment: isLeft ? .trailing : .leading)
+        .frame(width: isLeft ? 80 : 84, height: 30, alignment: isLeft ? .trailing : .leading)
         .position(
             x: isLeft ? (item.rect.minX - 43) : (item.rect.maxX + 45),
-            y: item.rect.midY
+            y: item.labelY
         )
         .accessibilityLabel("\(item.title) \(String(format: "%.1f", item.watts)) 瓦，点击查看详情")
     }

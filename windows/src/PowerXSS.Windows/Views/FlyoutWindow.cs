@@ -205,7 +205,10 @@ public sealed class FlyoutWindow : Window
         _subPctText.Text = cfg.UseHardwarePercent ? $"系统 {s.UiPercent}%" : (Math.Abs(s.UiPercent - s.HardwarePercent) >= 1.0 && s.HardwarePercent > 0 ? $"硬件 {s.HardwarePercent:F1}%" : "");
         _subPctText.Opacity = 0.65;
         _tempText.Text = s.BatteryTempC > 1 ? $"· {s.BatteryTempC:F1}°C" : "";
-        _tempText.Foreground = s.BatteryTempC >= cfg.HeatPauseTempC ? new SolidColorBrush(Color.FromRgb(239, 68, 68)) : new SolidColorBrush(Color.FromArgb(170, 128, 128, 128));
+        bool isDark = Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
+        _tempText.Foreground = s.BatteryTempC >= cfg.HeatPauseTempC
+            ? new SolidColorBrush(Color.FromRgb(239, 68, 68))
+            : new SolidColorBrush(isDark ? Color.FromArgb(195, 204, 212, 222) : Color.FromArgb(185, 72, 80, 92));
 
         _statusText.Text = _coordinator.ActiveAction.ShortLabel;
         _statusText.Opacity = 0.72;

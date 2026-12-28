@@ -17,6 +17,27 @@
 
 PowerXSS is split into `macos/` and `windows/` directories on `main`.
 
+<div align="center">
+  <table>
+    <tr>
+      <td align="center">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/preview-macos-dark.png">
+          <img src="./assets/preview-macos.png" width="320" alt="PowerXSS macOS">
+        </picture><br />
+        <sub><b>macOS</b> (Apple Silicon)</sub>
+      </td>
+      <td align="center">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/preview-windows-dark.png">
+          <img src="./assets/preview-windows.png" width="320" alt="PowerXSS Windows 11 ARM64">
+        </picture><br />
+        <sub><b>Windows 11 ARM64</b> (bare metal)</sub>
+      </td>
+    </tr>
+  </table>
+</div>
+
 ## Download
 
 | Package | Target | Download |
