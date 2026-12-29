@@ -21,10 +21,11 @@ public struct SoCPowerBreakdown: Equatable, Sendable {
     public var gpuW: Double = 0
     public var aneW: Double = 0
     public var dramW: Double = 0
-    public var packageSMC_W: Double = 0 // PHPC fallback / envelope
+    public var uncoreW: Double = 0
+    public var packageSMC_W: Double = 0 // PHPC / PCPT fallback or envelope
 
     public var measuredCoresAndMemoryW: Double {
-        max(0, cpuTotalW + gpuW + aneW + dramW)
+        max(0, cpuTotalW + gpuW + aneW + dramW + uncoreW)
     }
 
     /// Effective chip draw shown in Sankey (prefers fine IOReport sum when valid, bounded cleanly).
@@ -41,6 +42,7 @@ public struct SoCPowerBreakdown: Equatable, Sendable {
         gpuW: Double = 0,
         aneW: Double = 0,
         dramW: Double = 0,
+        uncoreW: Double = 0,
         packageSMC_W: Double = 0
     ) {
         self.cpuTotalW = cpuTotalW
@@ -49,6 +51,7 @@ public struct SoCPowerBreakdown: Equatable, Sendable {
         self.gpuW = gpuW
         self.aneW = aneW
         self.dramW = dramW
+        self.uncoreW = uncoreW
         self.packageSMC_W = packageSMC_W
     }
 }
@@ -100,6 +103,14 @@ public struct PowerSnapshot: Equatable, Sendable {
     public var isFullyCharged: Bool = false
     public var magSafeLEDCode: UInt8? = nil        // ACLC
     public var lowPowerModeEnabled: Bool = false
+
+    // Cross-platform Hackintosh (Lenovo Legion) fields
+    public var platformMode: PlatformHardwareMode = .current
+    public var isPartialACMetering: Bool = false
+    public var cpuPackageTempC: Double? = nil
+    public var cpuCoreTempsC: [Double] = []
+    public var cpuVcoreV: Double? = nil
+    public var legion: LegionTelemetrySnapshot = LegionTelemetrySnapshot()
 
     public init() {}
 
@@ -159,6 +170,9 @@ public struct SankeyGraphModel: Equatable, Sendable {
     /// Builds a strictly energy-balanced 2-column direct Sankey diagram:
     /// Sources (Adapter, Battery Discharging) -> Loads (SoC, Display, Other/Board, Battery Charging).
     public static func build(from snap: PowerSnapshot) -> SankeyGraphModel {
+        if snap.platformMode == .legionHackintosh {
+            return buildLegion(from: snap)
+        }
         let chargeW = snap.batteryNetW > 0.15 ? snap.batteryNetW : 0
         let dischargeW = snap.batteryNetW < -0.15 ? -snap.batteryNetW : 0
         let rawAdapterW = snap.physicalCableAttached ? max(0, snap.adapterInputW) : 0
@@ -228,6 +242,74 @@ public struct SankeyGraphModel: Equatable, Sendable {
             displayW: disp,
             batteryChargeW: 0,
             otherSystemW: other,
+            edges: edges
+        )
+    }
+
+    /// Legion Hackintosh honest Sankey builder:
+    /// - DC (battery): total battery discharge is measured directly, so remainder = screen + board (100% conserving).
+    /// - AC (partial metering): wall input & backlight watts are unavailable; only measured RAPL + battery charge are shown.
+    private static func buildLegion(from snap: PowerSnapshot) -> SankeyGraphModel {
+        let cpuCoresW = max(0, snap.soc.cpuTotalW)
+        let igpuW = max(0, snap.soc.gpuW)
+        let uncoreW = max(0, snap.soc.uncoreW)
+        let pkgW = max(snap.soc.packageSMC_W, cpuCoresW + igpuW + uncoreW)
+
+        let onBatteryOnly = !snap.physicalCableAttached || (snap.batteryNetW < -0.15 && !snap.externalConnected)
+        if onBatteryOnly {
+            let batDisW = snap.batteryNetW < -0.15 ? -snap.batteryNetW : 0
+            let dischargeW = max(0.2, max(batDisW, pkgW))
+            let chip = min(dischargeW, cpuCoresW)
+            let remAfterChip = max(0, dischargeW - chip)
+            let igpu = min(remAfterChip, igpuW)
+            let boardAndDisplay = max(0, dischargeW - chip - igpu)
+            let edges = buildDirectEdges(
+                sources: [(.batterySource, dischargeW)],
+                sinks: [
+                    (.chip, chip),
+                    (.display, igpu),
+                    (.otherSystem, boardAndDisplay)
+                ]
+            )
+            return SankeyGraphModel(
+                adapterInW: 0,
+                batteryDischargeW: dischargeW,
+                totalBusW: dischargeW,
+                chipW: chip,
+                displayW: igpu,
+                batteryChargeW: 0,
+                otherSystemW: boardAndDisplay,
+                edges: edges
+            )
+        }
+
+        let chargeW = snap.batteryNetW > 0.15 ? snap.batteryNetW : 0
+        let dischargeW = snap.batteryNetW < -0.15 ? -snap.batteryNetW : 0
+        let effectiveCpuW = (cpuCoresW <= 0.05 && igpuW <= 0.05 && uncoreW <= 0.05 && pkgW > 0.05) ? pkgW : cpuCoresW
+        let measuredTotal = max(0.2, effectiveCpuW + igpuW + uncoreW + chargeW)
+        let adapterMeasuredW = max(0, measuredTotal - dischargeW)
+
+        let edges = buildDirectEdges(
+            sources: [
+                (.adapter, adapterMeasuredW),
+                (.batterySource, dischargeW)
+            ],
+            sinks: [
+                (.chip, effectiveCpuW),
+                (.display, igpuW),
+                (.otherSystem, uncoreW),
+                (.batteryCharge, chargeW)
+            ]
+        )
+
+        return SankeyGraphModel(
+            adapterInW: adapterMeasuredW,
+            batteryDischargeW: dischargeW,
+            totalBusW: adapterMeasuredW + dischargeW,
+            chipW: effectiveCpuW,
+            displayW: igpuW,
+            batteryChargeW: chargeW,
+            otherSystemW: uncoreW,
             edges: edges
         )
     }

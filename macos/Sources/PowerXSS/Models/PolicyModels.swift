@@ -49,8 +49,36 @@ public struct ChargePolicyConfig: Codable, Equatable, Sendable {
     public var menuShowPercent: Bool = true
     public var menuShowWatts: Bool = true
     public var menuShowTemp: Bool = false
+    public var menuShowECMode: Bool = false
+
+    // Persisted Legion fallback intent (only used if com.kslengyu.legion-conservation daemon is absent)
+    public var legionWantedConservation: Bool? = nil
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ChargePolicyConfig()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        engineMode = try c.decodeIfPresent(ChargeControlEngineMode.self, forKey: .engineMode) ?? d.engineMode
+        targetLimit = try c.decodeIfPresent(Int.self, forKey: .targetLimit) ?? d.targetLimit
+        sailingEnabled = try c.decodeIfPresent(Bool.self, forKey: .sailingEnabled) ?? d.sailingEnabled
+        sailingDropPercent = try c.decodeIfPresent(Int.self, forKey: .sailingDropPercent) ?? d.sailingDropPercent
+        autoDischargeAboveLimit = try c.decodeIfPresent(Bool.self, forKey: .autoDischargeAboveLimit) ?? d.autoDischargeAboveLimit
+        allowClamshellDischarge = try c.decodeIfPresent(Bool.self, forKey: .allowClamshellDischarge) ?? d.allowClamshellDischarge
+        preventSleepUntilLimit = try c.decodeIfPresent(Bool.self, forKey: .preventSleepUntilLimit) ?? d.preventSleepUntilLimit
+        heatProtectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .heatProtectionEnabled) ?? d.heatProtectionEnabled
+        heatPauseTempC = try c.decodeIfPresent(Double.self, forKey: .heatPauseTempC) ?? d.heatPauseTempC
+        heatResumeHysteresisC = try c.decodeIfPresent(Double.self, forKey: .heatResumeHysteresisC) ?? d.heatResumeHysteresisC
+        useHardwarePercent = try c.decodeIfPresent(Bool.self, forKey: .useHardwarePercent) ?? d.useHardwarePercent
+        magSafePolicy = try c.decodeIfPresent(MagSafeLEDPolicy.self, forKey: .magSafePolicy) ?? d.magSafePolicy
+        releaseOnQuit = try c.decodeIfPresent(Bool.self, forKey: .releaseOnQuit) ?? d.releaseOnQuit
+        menuShowPercent = try c.decodeIfPresent(Bool.self, forKey: .menuShowPercent) ?? d.menuShowPercent
+        menuShowWatts = try c.decodeIfPresent(Bool.self, forKey: .menuShowWatts) ?? d.menuShowWatts
+        menuShowTemp = try c.decodeIfPresent(Bool.self, forKey: .menuShowTemp) ?? d.menuShowTemp
+        menuShowECMode = try c.decodeIfPresent(Bool.self, forKey: .menuShowECMode) ?? d.menuShowECMode
+        legionWantedConservation = try c.decodeIfPresent(Bool.self, forKey: .legionWantedConservation)
+    }
 
     public var resumeThreshold: Int {
         let drop = sailingEnabled ? max(1, min(20, sailingDropPercent)) : 1
@@ -69,6 +97,11 @@ public enum ActivePowerAction: Equatable, Sendable {
     case heatPaused(tempC: Double, resumeBelowC: Double)
     case calibrating(step: CalibrationStep)
     case nativeSystemManaged(limit: Int)
+    case legionConservationHolding
+    case legionConservationCharging
+    case legionRapidCharging
+    case legionNormalCharging
+    case legionBatteryDischarging
 
     public var shortLabel: String {
         switch self {
@@ -90,6 +123,16 @@ public enum ActivePowerAction: Equatable, Sendable {
             return "电池校准 · \(step.title)"
         case .nativeSystemManaged(let l):
             return l < 100 ? "系统原生上限 \(l)%" : "系统自由充电"
+        case .legionConservationHolding:
+            return "养护模式 · 旁路停充"
+        case .legionConservationCharging:
+            return "养护模式 · 充电中"
+        case .legionRapidCharging:
+            return "快速充电中"
+        case .legionNormalCharging:
+            return "正常充电中"
+        case .legionBatteryDischarging:
+            return "电池供电中"
         }
     }
 }

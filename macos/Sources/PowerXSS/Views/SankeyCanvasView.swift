@@ -54,6 +54,11 @@ public struct SankeyCanvasView: View {
                 nodeInspector(for: sel)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
+
+            if snapshot.platformMode == .legionHackintosh && snapshot.legion.dgpu.present {
+                Divider().opacity(0.40)
+                legionDGPUFooter(snapshot.legion.dgpu)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -75,9 +80,15 @@ public struct SankeyCanvasView: View {
         let totalW = max(0.5, graph.totalBusW)
 
         // Left column: Adapter and/or Battery Source
+        let isLegion = snapshot.platformMode == .legionHackintosh
         var leftSpecs: [(SankeyNodeID, String, Double, Color)] = []
         if graph.adapterInW > 0.05 {
-            let title = snapshot.adapterRatedWatts > 0 ? "\(snapshot.adapterRatedWatts)W 电源" : "外接电源"
+            let title: String
+            if isLegion {
+                title = snapshot.adapterRatedWatts > 0 ? "\(snapshot.adapterRatedWatts)W(已测)" : "电源(已测)"
+            } else {
+                title = snapshot.adapterRatedWatts > 0 ? "\(snapshot.adapterRatedWatts)W 电源" : "外接电源"
+            }
             leftSpecs.append((.adapter, title, graph.adapterInW, .green))
         }
         if graph.batteryDischargeW > 0.15 {
@@ -90,13 +101,19 @@ public struct SankeyCanvasView: View {
         // Right column: Chip, Display, Other, Battery Charge
         var rightSpecs: [(SankeyNodeID, String, Double, Color)] = []
         if graph.chipW > 0.05 {
-            rightSpecs.append((.chip, "芯片 SoC", graph.chipW, .accentColor))
+            rightSpecs.append((.chip, isLegion ? "CPU 核心" : "芯片 SoC", graph.chipW, .accentColor))
         }
         if graph.displayW > 0.05 {
-            rightSpecs.append((.display, "内建屏幕", graph.displayW, .cyan))
+            rightSpecs.append((.display, isLegion ? "Intel 核显" : "内建屏幕", graph.displayW, .cyan))
         }
         if graph.otherSystemW > 0.05 {
-            rightSpecs.append((.otherSystem, "主板与外设", graph.otherSystemW, .secondary))
+            let otherTitle: String
+            if isLegion {
+                otherTitle = snapshot.isPartialACMetering ? "片上 Uncore" : "主板与屏幕"
+            } else {
+                otherTitle = "主板与外设"
+            }
+            rightSpecs.append((.otherSystem, otherTitle, graph.otherSystemW, .secondary))
         }
         if graph.batteryChargeW > 0.15 {
             rightSpecs.append((.batteryCharge, "充入电池", graph.batteryChargeW, .green))
@@ -310,103 +327,201 @@ public struct SankeyCanvasView: View {
     @ViewBuilder
     private func nodeInspector(for node: SankeyNodeID) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            switch node {
-            case .adapter:
-                HStack {
-                    Text(String(format: "实时输入 %.2fV × %.2fA = %.1fW", snapshot.adapterVoltageV, snapshot.adapterCurrentA, snapshot.adapterInputW))
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    Spacer()
-                    if snapshot.adapterLossW > 0.05 {
-                        Text(String(format: "转换损耗 %.2fW", snapshot.adapterLossW))
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if !snapshot.pdProfiles.isEmpty {
-                    HStack(spacing: 4) {
-                        Text("PD 档位")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                        ForEach(snapshot.pdProfiles) { p in
-                            Text(String(format: "%.0fV·%.0fW", p.voltageV, Double(p.maxWatts)))
-                                .font(.system(size: 10.5, weight: p.isSelected ? .semibold : .regular).monospacedDigit())
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(p.isSelected ? Color.green.opacity(0.20) : Color.primary.opacity(0.06))
-                                )
+            if snapshot.platformMode == .legionHackintosh {
+                legionNodeInspector(for: node)
+            } else {
+                switch node {
+                case .adapter:
+                    HStack {
+                        Text(String(format: "实时输入 %.2fV × %.2fA = %.1fW", snapshot.adapterVoltageV, snapshot.adapterCurrentA, snapshot.adapterInputW))
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        Spacer()
+                        if snapshot.adapterLossW > 0.05 {
+                            Text(String(format: "转换损耗 %.2fW", snapshot.adapterLossW))
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
                     }
-                }
+                    if !snapshot.pdProfiles.isEmpty {
+                        HStack(spacing: 4) {
+                            Text("PD 档位")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            ForEach(snapshot.pdProfiles) { p in
+                                Text(String(format: "%.0fV·%.0fW", p.voltageV, Double(p.maxWatts)))
+                                    .font(.system(size: 10.5, weight: p.isSelected ? .semibold : .regular).monospacedDigit())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(p.isSelected ? Color.green.opacity(0.20) : Color.primary.opacity(0.06))
+                                    )
+                            }
+                        }
+                    }
 
-            case .batterySource, .batteryCharge:
-                HStack {
-                    Text(String(
-                        format: "系统 %d%% · 硬件 %.1f%% · %.2fV · %+.2fA",
-                        snapshot.uiPercent,
-                        snapshot.hardwarePercent,
-                        snapshot.batteryVoltageV,
-                        snapshot.batteryCurrentA
-                    ))
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    Spacer()
-                    Text(String(format: "%.1f°C", snapshot.batteryTempC))
-                        .font(.system(size: 11.5).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                if !snapshot.cellVoltagesMV.isEmpty {
-                    let cellsText = snapshot.cellVoltagesMV.map { String(format: "%.3fV", Double($0) / 1000.0) }.joined(separator: " / ")
-                    let delta = snapshot.cellDeltaMV ?? 0
-                    Text("电芯电压：\(cellsText)（压差 Δ\(delta)mV）")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(delta > 35 ? .orange : .secondary)
-                }
-
-            case .chip:
-                let s = snapshot.soc
-                HStack(spacing: 8) {
-                    metricChip(label: "CPU", watts: s.cpuTotalW, tint: .accentColor)
-                    if s.cpuEfficiencyW > 0 || s.cpuPerformanceW > 0 {
-                        Text(String(format: "P%.1f/E%.2f", s.cpuPerformanceW, s.cpuEfficiencyW))
-                            .font(.system(size: 10).monospacedDigit())
+                case .batterySource, .batteryCharge:
+                    HStack {
+                        Text(String(
+                            format: "系统 %d%% · 硬件 %.1f%% · %.2fV · %+.2fA",
+                            snapshot.uiPercent,
+                            snapshot.hardwarePercent,
+                            snapshot.batteryVoltageV,
+                            snapshot.batteryCurrentA
+                        ))
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        Spacer()
+                        Text(String(format: "%.1f°C", snapshot.batteryTempC))
+                            .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    metricChip(label: "GPU", watts: s.gpuW, tint: .cyan)
-                    metricChip(label: "DRAM", watts: s.dramW, tint: .secondary)
-                    if s.aneW > 0.02 {
-                        metricChip(label: "ANE", watts: s.aneW, tint: .green)
+                    if snapshot.cellVoltagesMV.count >= 2 {
+                        let cellsText = snapshot.cellVoltagesMV.map { String(format: "%.3fV", Double($0) / 1000.0) }.joined(separator: " / ")
+                        let delta = snapshot.cellDeltaMV ?? 0
+                        Text("电芯电压：\(cellsText)（压差 Δ\(delta)mV）")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(delta > 35 ? .orange : .secondary)
                     }
-                }
 
-            case .display:
-                HStack {
-                    Text(String(format: "内建屏幕与背光轨 (SMC PDBR)：%.2f W", snapshot.displayW))
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    Spacer()
-                }
+                case .chip:
+                    let s = snapshot.soc
+                    HStack(spacing: 8) {
+                        metricChip(label: "CPU", watts: s.cpuTotalW, tint: .accentColor)
+                        if s.cpuEfficiencyW > 0 || s.cpuPerformanceW > 0 {
+                            Text(String(format: "P%.1f/E%.2f", s.cpuPerformanceW, s.cpuEfficiencyW))
+                                .font(.system(size: 10).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        metricChip(label: "GPU", watts: s.gpuW, tint: .cyan)
+                        metricChip(label: "DRAM", watts: s.dramW, tint: .secondary)
+                        if s.aneW > 0.02 {
+                            metricChip(label: "ANE", watts: s.aneW, tint: .green)
+                        }
+                    }
 
-            case .otherSystem:
-                HStack(spacing: 12) {
-                    Text(String(format: "整机负载 %.1fW", snapshot.systemLoadW))
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    Text(String(format: "USB 外供 %.2fW", snapshot.usbExternalW))
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    if snapshot.fanW > 0.02 {
-                        Text(String(format: "风扇 %.2fW", snapshot.fanW))
+                case .display:
+                    HStack {
+                        Text(String(format: "内建屏幕与背光轨 (SMC PDBR)：%.2f W", snapshot.displayW))
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        Spacer()
+                    }
+
+                case .otherSystem:
+                    HStack(spacing: 12) {
+                        Text(String(format: "整机负载 %.1fW", snapshot.systemLoadW))
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        Text(String(format: "USB 外供 %.2fW", snapshot.usbExternalW))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if snapshot.fanW > 0.02 {
+                            Text(String(format: "风扇 %.2fW", snapshot.fanW))
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(String(format: "主板其余 %.1fW", graph.otherSystemW))
                             .font(.system(size: 11).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Text(String(format: "主板其余 %.1fW", graph.otherSystemW))
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.secondary)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func legionNodeInspector(for node: SankeyNodeID) -> some View {
+        let s = snapshot.soc
+        let ec = snapshot.legion.ec
+        switch node {
+        case .adapter:
+            Text(String(format: "插电态无墙插/背光功耗计，仅统计 RAPL + 充入电池（已测 %.1fW）", graph.adapterInW))
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.secondary)
+        case .batterySource, .batteryCharge:
+            HStack {
+                Text(String(
+                    format: "电量 %d%% · %.2fV · %+.2fA · 健康 %.1f%% (%d次)",
+                    snapshot.uiPercent,
+                    snapshot.batteryVoltageV,
+                    snapshot.batteryCurrentA,
+                    snapshot.healthPercent,
+                    snapshot.cycleCount
+                ))
+                .font(.system(size: 11).monospacedDigit())
+                Spacer()
+                Text(String(format: "%.1f°C", snapshot.batteryTempC))
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        case .chip:
+            HStack(spacing: 8) {
+                metricChip(label: "封装", watts: s.packageSMC_W, tint: .primary)
+                metricChip(label: "核心", watts: s.cpuTotalW, tint: .accentColor)
+                metricChip(label: "核显", watts: s.gpuW, tint: .cyan)
+                Spacer()
+                if let v = snapshot.cpuVcoreV {
+                    Text(String(format: "Vcore %.2fV", v))
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let minT = snapshot.cpuCoreTempsC.min(), let maxT = snapshot.cpuCoreTempsC.max() {
+                let pkgTxt = ec.pkgTempC.map { "EC 封装 \($0)°C · " } ?? ""
+                let skinTxt = ec.skinTempC.map { " · SEN1 \($0)°C" } ?? ""
+                Text(String(format: "%@%d 核 %.0f–%.0f°C%@", pkgTxt, snapshot.cpuCoreTempsC.count, minT, maxT, skinTxt))
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        case .display:
+            Text(String(format: "Intel 核显 RAPL (PCGC/PCPG)：%.2f W", s.gpuW))
+                .font(.system(size: 11).monospacedDigit())
+        case .otherSystem:
+            if snapshot.isPartialACMetering {
+                Text(String(format: "片上非核心 Uncore（PCPT − 核心 − 核显）：%.2f W", s.uncoreW))
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(String(format: "电池总放电 %.1fW − CPU 核心 %.1fW − 核显 %.1fW = 主板与屏幕 %.1fW",
+                            graph.batteryDischargeW, graph.chipW, graph.displayW, graph.otherSystemW))
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func legionDGPUFooter(_ gpu: LegionDGPUStatus) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(gpu.isSuspendedRTD3 ? Color.secondary.opacity(0.45) : Color.green)
+                .frame(width: 6, height: 6)
+            Text(gpu.name)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer()
+            if gpu.isSuspendedRTD3 {
+                Text("RTD3 D3cold · 0 W")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(legionDGPUDetailText(gpu))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func legionDGPUDetailText(_ gpu: LegionDGPUStatus) -> String {
+        var parts: [String] = [gpu.powerState.uppercased()]
+        if !gpu.pState.isEmpty { parts.append(gpu.pState) }
+        if let used = gpu.vramUsedMB, let tot = gpu.vramTotalMB {
+            parts.append("\(used)/\(tot)MB")
+        }
+        if let t = gpu.tempC { parts.append("\(t)°C") }
+        return parts.joined(separator: " · ")
     }
 
     private func metricChip(label: String, watts: Double, tint: Color) -> some View {

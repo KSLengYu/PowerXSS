@@ -22,7 +22,7 @@ public struct HealthProcessTabView: View {
                 statBlock(title: "循环次数", value: "\(s.cycleCount) 次", alignTrailing: true)
             }
 
-            if !s.cellVoltagesMV.isEmpty {
+            if s.cellVoltagesMV.count >= 2 {
                 let cells = s.cellVoltagesMV.map { String(format: "%.3fV", Double($0) / 1000.0) }.joined(separator: " · ")
                 HStack {
                     Text("电芯组：\(cells)")

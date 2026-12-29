@@ -56,6 +56,13 @@ public final class SMCService: @unchecked Sendable {
         public var hasACLC: Bool = false
         public var chteActive: Bool = false
         public var chieActive: Bool = false
+        // x86_64 VirtualSMC / SMCProcessor RAPL telemetry
+        public var cpuPackageW: Double?
+        public var cpuCoresW: Double?
+        public var iGPUW: Double?
+        public var cpuPackageTempC: Double?
+        public var cpuCoreTempsC: [Double] = []
+        public var cpuVcoreV: Double?
     }
 
     private let lock = NSLock()
@@ -144,6 +151,48 @@ public final class SMCService: @unchecked Sendable {
         return nil
     }
 
+    public static func decodeSP96(_ bytes: [UInt8]) -> Double? {
+        guard bytes.count >= 2 else { return nil }
+        let raw = Int16(bitPattern: (UInt16(bytes[0]) << 8) | UInt16(bytes[1]))
+        let val = Double(raw) / 64.0
+        return val.isFinite ? val : nil
+    }
+
+    public static func decodeSP78(_ bytes: [UInt8]) -> Double? {
+        guard bytes.count >= 2 else { return nil }
+        let raw = Int16(bitPattern: (UInt16(bytes[0]) << 8) | UInt16(bytes[1]))
+        let val = Double(raw) / 256.0
+        return val.isFinite ? val : nil
+    }
+
+    public static func decodeSP3C(_ bytes: [UInt8]) -> Double? {
+        guard bytes.count >= 2 else { return nil }
+        let raw = Int16(bitPattern: (UInt16(bytes[0]) << 8) | UInt16(bytes[1]))
+        let val = Double(raw) / 4096.0
+        return val.isFinite ? val : nil
+    }
+
+    private func readSP96(_ key: String) -> Double? {
+        guard let (info, bytes) = readRaw(key), bytes.count >= 2 else { return nil }
+        let t = Self.typeString(info.dataType)
+        guard t == "sp96" else { return nil }
+        return Self.decodeSP96(bytes)
+    }
+
+    private func readSP78(_ key: String) -> Double? {
+        guard let (info, bytes) = readRaw(key), bytes.count >= 2 else { return nil }
+        let t = Self.typeString(info.dataType)
+        guard t == "sp78" else { return nil }
+        return Self.decodeSP78(bytes)
+    }
+
+    private func readSP3C(_ key: String) -> Double? {
+        guard let (info, bytes) = readRaw(key), bytes.count >= 2 else { return nil }
+        let t = Self.typeString(info.dataType)
+        guard t == "sp3c" else { return nil }
+        return Self.decodeSP3C(bytes)
+    }
+
     private func readUInt8(_ key: String) -> UInt8? {
         guard let (_, bytes) = readRaw(key), let first = bytes.first else { return nil }
         return first
@@ -172,6 +221,29 @@ public final class SMCService: @unchecked Sendable {
         openIfNeeded()
 
         var out = SMCTelemetry()
+        #if arch(x86_64)
+        // VirtualSMC + SMCProcessor on Hackintosh: big-endian fixed-point RAPL/temps (battery read via AppleSmartBattery).
+        let pkg = readSP96("PCPT") ?? readSP96("PCPR") ?? readSP96("PCTR")
+        let cores = readFloat("PCAM") ?? readSP96("PCPC") ?? readSP96("PC0C")
+        let igpu = readFloat("PCGC") ?? readSP96("PCPG") ?? readSP96("PC0G")
+        if let pkg, pkg >= 0, pkg < 500 { out.cpuPackageW = pkg }
+        if let cores, cores >= 0, cores < 500 { out.cpuCoresW = cores }
+        if let igpu, igpu >= 0, igpu < 200 { out.iGPUW = igpu }
+
+        if let tc0 = readSP78("TC0P") ?? readSP78("TC0D") ?? readSP78("TC0E"), tc0 > 0, tc0 < 125 {
+            out.cpuPackageTempC = tc0
+        }
+        let coreChars = Array("123456789ABCDEFGHIJK")
+        for ch in coreChars {
+            if let t = readSP78("TC\(ch)C"), t > 0, t < 125 {
+                out.cpuCoreTempsC.append(t)
+            }
+        }
+        if let v = readSP3C("VC0C"), v > 0.2, v < 2.2 {
+            out.cpuVcoreV = v
+        }
+        return out
+        #else
         out.systemTotalW = readFloat("PSTR")
         out.adapterInW = readFloat("PDTR")
         out.chipPackageW = readFloat("PHPC")
@@ -214,5 +286,6 @@ public final class SMCService: @unchecked Sendable {
             out.magSafeLED = aclc
         }
         return out
+        #endif
     }
 }

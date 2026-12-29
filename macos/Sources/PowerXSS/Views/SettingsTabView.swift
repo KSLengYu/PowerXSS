@@ -15,7 +15,7 @@ public struct SettingsTabView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("菜单栏显示项")
                     .font(.system(size: 12, weight: .semibold))
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     Toggle("电量 (%)", isOn: $coordinator.config.menuShowPercent)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 12))
@@ -25,6 +25,11 @@ public struct SettingsTabView: View {
                     Toggle("温度 (°C)", isOn: $coordinator.config.menuShowTemp)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 12))
+                    if coordinator.platformMode == .legionHackintosh {
+                        Toggle("EC 档位", isOn: $coordinator.config.menuShowECMode)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 12))
+                    }
                 }
             }
 
@@ -45,18 +50,67 @@ public struct SettingsTabView: View {
                     Spacer()
                 }
 
-                HStack {
-                    Toggle("退出应用时自动解除硬件限充锁定", isOn: $coordinator.config.releaseOnQuit)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 12))
-                    Spacer()
+                if coordinator.platformMode == .appleSilicon {
+                    HStack {
+                        Toggle("退出应用时自动解除硬件限充锁定", isOn: $coordinator.config.releaseOnQuit)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 12))
+                        Spacer()
+                    }
                 }
             }
 
             Divider().opacity(0.5)
 
-            // 3. Hardware & Privileged Helper Diagnostics (SF Mono strictly for technical registers)
-            VStack(alignment: .leading, spacing: 5) {
+            // 3. Hardware & Driver Diagnostics
+            if coordinator.platformMode == .legionHackintosh {
+                legionDiagnosticsSection
+            } else {
+                appleSiliconDiagnosticsSection
+            }
+        }
+    }
+
+    private var legionDiagnosticsSection: some View {
+        let leg = coordinator.snapshot.legion
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("底层驱动通道诊断")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Circle()
+                    .fill(leg.vpc.available ? Color.green : Color.secondary.opacity(0.45))
+                    .frame(width: 7, height: 7)
+                Text(leg.vpc.available ? "免 root 直连" : "IdeaVPC 未加载")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(
+                "IdeaVPC:\(leg.vpc.available ? "ok" : "n/a")  ECMode:\(leg.ec.available ? "ok" : "n/a")  RAPL:\(leg.hasRAPL ? "ok" : "n/a")  NVRM:\(leg.dgpu.present ? (leg.dgpu.isSuspendedRTD3 ? "RTD3" : "D0") : "n/a")"
+            )
+            .font(.system(size: 10.5, design: .monospaced))
+            .foregroundStyle(.secondary)
+
+            if leg.vpc.hasConservationDaemon {
+                Text("已与 legion-conservation 守护进程联动（防唤醒漂移）。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Spacer()
+                Button("退出 PowerXSS") {
+                    NSApplication.shared.terminate(nil)
+                }
+                .controlSize(.small)
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private var appleSiliconDiagnosticsSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text("底层驱动通道诊断")
                         .font(.system(size: 12, weight: .semibold))
@@ -111,5 +165,4 @@ public struct SettingsTabView: View {
                 .padding(.top, 2)
             }
         }
-    }
 }

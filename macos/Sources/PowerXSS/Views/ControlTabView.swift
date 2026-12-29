@@ -13,6 +13,162 @@ public struct ControlTabView: View {
     }
 
     public var body: some View {
+        if coordinator.platformMode == .legionHackintosh {
+            legionControlBody
+        } else {
+            appleSiliconBody
+        }
+    }
+
+    private var legionControlBody: some View {
+        let vpc = coordinator.snapshot.legion.vpc
+        let ec = coordinator.snapshot.legion.ec
+
+        return VStack(alignment: .leading, spacing: 11) {
+            // 1. IdeaVPC Hardware Battery & Power Controls (replaces YogaSMCNC power toggles, zero root)
+            VStack(alignment: .leading, spacing: 8) {
+                if !vpc.available {
+                    Text("未检测到 IdeaVPC 服务（需要加载 YogaSMC.kext）。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("电池养护模式")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("约 75–80% 硬件旁路停充")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle(
+                        "电池养护模式",
+                        isOn: Binding(
+                            get: { vpc.conservationMode == true },
+                            set: { coordinator.setLegionConservation($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!vpc.available)
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("快速充电模式")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("开启时自动关闭养护模式")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle(
+                        "快速充电模式",
+                        isOn: Binding(
+                            get: { vpc.rapidChargeMode == true },
+                            set: { coordinator.setLegionRapidCharge($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!vpc.available)
+                }
+
+                HStack {
+                    Text("关机 / 睡眠 USB 供电")
+                        .font(.system(size: 12))
+                        .foregroundStyle(vpc.available ? .primary : .secondary)
+                    Spacer()
+                    Toggle(
+                        "关机 / 睡眠 USB 供电",
+                        isOn: Binding(
+                            get: { vpc.alwaysOnUSBMode == true },
+                            set: { coordinator.setLegionAlwaysOnUSB($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!vpc.available)
+                }
+
+                HStack {
+                    Toggle(
+                        "Fn 键默认锁定",
+                        isOn: Binding(
+                            get: { vpc.fnLockMode == true },
+                            set: { coordinator.setLegionFnLock($0) }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+                    .disabled(!vpc.available || vpc.fnLockMode == nil)
+
+                    Spacer()
+
+                    Toggle("充电时防休眠", isOn: $coordinator.config.preventSleepUntilLimit)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 12))
+                }
+            }
+
+            if ec.available {
+                Divider().opacity(0.5)
+
+                // 2. Legion EC Performance Modes (zero root via debug.legionec.mode)
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("EC 性能模式")
+                            .font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                        if let cur = ec.mode {
+                            Text(cur.title)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NeutralSegmentedControl(
+                        options: LegionECModeOption.allCases.map { ($0, $0.title) },
+                        selection: Binding(
+                            get: { ec.mode ?? .balanced },
+                            set: { coordinator.setLegionECMode($0) }
+                        ),
+                        compact: true
+                    )
+
+                    Text(legionECDetailText(ec))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+
+                    if ec.guardCapW > 0 || ec.skinCapW > 0 {
+                        Text("温控降频保护生效中：封装 cap \(ec.guardCapW)W · 机身 cap \(ec.skinCapW)W")
+                            .font(.system(size: 10.5).monospacedDigit())
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+        }
+    }
+
+    private func legionECDetailText(_ ec: LegionECTelemetry) -> String {
+        let plText: String
+        if let p1 = ec.activePL1W, let p2 = ec.activePL2W {
+            plText = "PL1/PL2 \(p1)/\(p2)W"
+        } else {
+            plText = "PL n/a"
+        }
+        var parts: [String] = [plText]
+        if let pkg = ec.pkgTempC { parts.append("封装 \(pkg)°C") }
+        if let sen = ec.skinTempC { parts.append("SEN1 \(sen)°C") }
+        if let epp = ec.epp { parts.append("EPP \(epp)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var appleSiliconBody: some View {
         VStack(alignment: .leading, spacing: 11) {
             // 1. Engine Mode Selector (compact neutral pills — zero clipping, zero loud blue)
             HStack {

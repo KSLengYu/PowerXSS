@@ -17,26 +17,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run unit tests and build macOS app
+      - name: Run unit tests and build macOS app (arm64 & x86_64)
         run: |
           cd macos
           chmod +x build.sh test.sh
           ./test.sh --unit-only
-          ./build.sh
-
-      - name: Package PowerXSS-macOS-arm64.dmg
-        run: |
+          ./build.sh --arch arm64
+          lipo -archs dist/PowerXSS.app/Contents/MacOS/PowerXSS | grep -qw arm64
           STAGE="$(mktemp -d)"
-          cp -R macos/dist/PowerXSS.app "$STAGE/"
+          cp -R dist/PowerXSS.app "$STAGE/"
           ln -s /Applications "$STAGE/Applications"
-          hdiutil create -volname "PowerXSS" -srcfolder "$STAGE" -ov -format UDZO PowerXSS-macOS-arm64.dmg
-          hdiutil verify PowerXSS-macOS-arm64.dmg
+          hdiutil create -volname "PowerXSS" -srcfolder "$STAGE" -ov -format UDZO ../PowerXSS-macOS-arm64.dmg
+          hdiutil verify ../PowerXSS-macOS-arm64.dmg
+          rm -rf "$STAGE"
+
+          ./build.sh --arch x86_64
+          lipo -archs dist/PowerXSS.app/Contents/MacOS/PowerXSS | grep -qw x86_64
+          STAGE="$(mktemp -d)"
+          cp -R dist/PowerXSS.app "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "PowerXSS" -srcfolder "$STAGE" -ov -format UDZO ../PowerXSS-macOS-x86_64.dmg
+          hdiutil verify ../PowerXSS-macOS-x86_64.dmg
           rm -rf "$STAGE"
 
       - uses: actions/upload-artifact@v4
         with:
           name: PowerXSS-macOS-arm64
           path: PowerXSS-macOS-arm64.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerXSS-macOS-x86_64
+          path: PowerXSS-macOS-x86_64.dmg
 
   build-windows:
     runs-on: ubuntu-latest
@@ -87,7 +99,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd release-assets
-          sha256sum PowerXSS-macOS-arm64.dmg PowerXSS-Windows-ARM64.exe > SHA256SUMS.txt
+          sha256sum PowerXSS-macOS-arm64.dmg PowerXSS-macOS-x86_64.dmg PowerXSS-Windows-ARM64.exe > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -100,7 +112,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping asset overwrite."
           else
-            gh release create "$TAG" PowerXSS-macOS-arm64.dmg PowerXSS-Windows-ARM64.exe SHA256SUMS.txt \
+            gh release create "$TAG" PowerXSS-macOS-arm64.dmg PowerXSS-macOS-x86_64.dmg PowerXSS-Windows-ARM64.exe SHA256SUMS.txt \
               --title "PowerXSS $TAG" \
               --generate-notes \
               --latest

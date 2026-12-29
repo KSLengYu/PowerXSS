@@ -285,31 +285,76 @@ final class PowerXSSAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(infoItem)
         menu.addItem(.separator())
 
-        let topUpItem = NSMenuItem(
-            title: coordinator.manualTopUpActive ? "停止临时充满" : "临时充满至 100%",
-            action: #selector(menuToggleTopUp),
-            keyEquivalent: "f"
-        )
-        topUpItem.target = self
-        menu.addItem(topUpItem)
+        if coordinator.platformMode == .legionHackintosh {
+            let vpc = coordinator.snapshot.legion.vpc
+            let consItem = NSMenuItem(
+                title: "电池养护模式 (75–80%)",
+                action: #selector(menuToggleConservation),
+                keyEquivalent: "c"
+            )
+            consItem.target = self
+            consItem.state = (vpc.conservationMode == true) ? .on : .off
+            consItem.isEnabled = vpc.available
+            menu.addItem(consItem)
 
-        let disItem = NSMenuItem(
-            title: coordinator.manualForceDischargeActive ? "停止强制放电" : "强制使用电池放电",
-            action: #selector(menuToggleDischarge),
-            keyEquivalent: "d"
-        )
-        disItem.target = self
-        menu.addItem(disItem)
+            let rapidItem = NSMenuItem(
+                title: "快速充电模式",
+                action: #selector(menuToggleRapidCharge),
+                keyEquivalent: "r"
+            )
+            rapidItem.target = self
+            rapidItem.state = (vpc.rapidChargeMode == true) ? .on : .off
+            rapidItem.isEnabled = vpc.available
+            menu.addItem(rapidItem)
 
-        menu.addItem(.separator())
-        for pct in [60, 70, 80, 90, 100] {
-            let item = NSMenuItem(title: "充电上限设为 \(pct)%", action: #selector(menuSetLimit(_:)), keyEquivalent: "")
-            item.tag = pct
-            item.target = self
-            if coordinator.config.enabled && coordinator.config.targetLimit == pct {
-                item.state = .on
+            let usbItem = NSMenuItem(
+                title: "关机 / 睡眠 USB 供电",
+                action: #selector(menuToggleAlwaysOnUSB),
+                keyEquivalent: "u"
+            )
+            usbItem.target = self
+            usbItem.state = (vpc.alwaysOnUSBMode == true) ? .on : .off
+            usbItem.isEnabled = vpc.available
+            menu.addItem(usbItem)
+
+            let ec = coordinator.snapshot.legion.ec
+            if ec.available {
+                menu.addItem(.separator())
+                for mode in [LegionECModeOption.quiet, .balanced, .performance, .extreme] {
+                    let item = NSMenuItem(title: "EC 模式：\(mode.title)", action: #selector(menuSetECMode(_:)), keyEquivalent: "")
+                    item.tag = mode.rawValue
+                    item.target = self
+                    if ec.mode == mode { item.state = .on }
+                    menu.addItem(item)
+                }
             }
-            menu.addItem(item)
+        } else {
+            let topUpItem = NSMenuItem(
+                title: coordinator.manualTopUpActive ? "停止临时充满" : "临时充满至 100%",
+                action: #selector(menuToggleTopUp),
+                keyEquivalent: "f"
+            )
+            topUpItem.target = self
+            menu.addItem(topUpItem)
+
+            let disItem = NSMenuItem(
+                title: coordinator.manualForceDischargeActive ? "停止强制放电" : "强制使用电池放电",
+                action: #selector(menuToggleDischarge),
+                keyEquivalent: "d"
+            )
+            disItem.target = self
+            menu.addItem(disItem)
+
+            menu.addItem(.separator())
+            for pct in [60, 70, 80, 90, 100] {
+                let item = NSMenuItem(title: "充电上限设为 \(pct)%", action: #selector(menuSetLimit(_:)), keyEquivalent: "")
+                item.tag = pct
+                item.target = self
+                if coordinator.config.enabled && coordinator.config.targetLimit == pct {
+                    item.state = .on
+                }
+                menu.addItem(item)
+            }
         }
 
         menu.addItem(.separator())
@@ -327,6 +372,22 @@ final class PowerXSSAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuSetLimit(_ sender: NSMenuItem) {
         coordinator.config.enabled = true
         coordinator.config.targetLimit = sender.tag
+    }
+    @objc private func menuToggleConservation() {
+        let cur = coordinator.snapshot.legion.vpc.conservationMode == true
+        coordinator.setLegionConservation(!cur)
+    }
+    @objc private func menuToggleRapidCharge() {
+        let cur = coordinator.snapshot.legion.vpc.rapidChargeMode == true
+        coordinator.setLegionRapidCharge(!cur)
+    }
+    @objc private func menuToggleAlwaysOnUSB() {
+        let cur = coordinator.snapshot.legion.vpc.alwaysOnUSBMode == true
+        coordinator.setLegionAlwaysOnUSB(!cur)
+    }
+    @objc private func menuSetECMode(_ sender: NSMenuItem) {
+        guard let mode = LegionECModeOption(rawValue: sender.tag) else { return }
+        coordinator.setLegionECMode(mode)
     }
     @objc private func menuQuit() { NSApplication.shared.terminate(nil) }
 }
@@ -352,6 +413,59 @@ struct PowerXSSMain {
     }
 
     private static func runCLIStatus() {
+        #if arch(x86_64)
+        let smc = SMCService()
+        let bio = BatteryIOService()
+        let legSvc = LegionPlatformService()
+
+        let smcData = smc.sample()
+        let bioData = bio.sample()
+        let leg = legSvc.sample(allowActiveDGPUPoll: true)
+
+        let pkgW = smcData.cpuPackageW ?? leg.ec.pkgPowerW.map(Double.init) ?? 0
+        let coresW = smcData.cpuCoresW ?? 0
+        let igpuW = smcData.iGPUW ?? 0
+        let uncoreW = max(0, pkgW - coresW - igpuW)
+
+        var snap = PowerSnapshot()
+        snap.platformMode = .legionHackintosh
+        snap.uiPercent = bioData.uiPercent
+        snap.hardwarePercent = (bioData.rawMaxMAH > 0 && bioData.rawCurrentMAH > 0)
+            ? (Double(bioData.rawCurrentMAH) / Double(bioData.rawMaxMAH) * 100.0)
+            : Double(bioData.uiPercent)
+        snap.batteryVoltageV = Double(bioData.voltageMV) / 1000.0
+        snap.batteryCurrentA = Double(bioData.amperageMA) / 1000.0
+        snap.batteryNetW = snap.batteryVoltageV * snap.batteryCurrentA
+        snap.adapterRatedWatts = bioData.adapterWatts
+        snap.batteryTempC = bioData.tempC
+        snap.rawCurrentMAH = bioData.rawCurrentMAH
+        snap.rawMaxMAH = bioData.rawMaxMAH
+        snap.designCapacityMAH = bioData.designMAH
+        snap.cycleCount = bioData.cycleCount
+        snap.physicalCableAttached = bioData.externalConnected || bioData.adapterDictNonEmpty
+        snap.externalConnected = bioData.externalConnected
+        snap.isCharging = bioData.isCharging
+        snap.isPartialACMetering = snap.physicalCableAttached
+        snap.soc = SoCPowerBreakdown(cpuTotalW: coresW, gpuW: igpuW, uncoreW: uncoreW, packageSMC_W: pkgW)
+        snap.legion = leg
+        let sankey = SankeyGraphModel.build(from: snap)
+
+        print("PowerXSS Live Hardware Status (Legion Hackintosh x86_64)")
+        print("--------------------------------------------------------")
+        print(String(format: "Battery     : %d%% | %.2fV (%+.2fA = %+.2fW) | %.1f°C | Health %.1f%% (%d cycles)",
+                     snap.uiPercent, snap.batteryVoltageV, snap.batteryCurrentA, snap.batteryNetW,
+                     snap.batteryTempC, snap.healthPercent, snap.cycleCount))
+        print(String(format: "RAPL (SMC)  : pkg=%.2fW cores=%.2fW iGPU=%.2fW uncore=%.2fW | Vcore=%@ | cores=%d",
+                     pkgW, coresW, igpuW, uncoreW,
+                     smcData.cpuVcoreV.map { String(format: "%.2fV", $0) } ?? "n/a",
+                     smcData.cpuCoreTempsC.count))
+        print(String(format: "Sankey Flow : [In: Adp(m) %.2fW + BatDis %.2fW = %.2fW] -> [Out: Cores %.2fW + Xe %.2fW + Other %.2fW + BatChg %.2fW]",
+                     sankey.adapterInW, sankey.batteryDischargeW, sankey.totalBusW,
+                     sankey.chipW, sankey.displayW, sankey.otherSystemW, sankey.batteryChargeW))
+        print("IdeaVPC     : avail=\(leg.vpc.available) cons=\(leg.vpc.conservationMode.map(String.init) ?? "n/a") rapid=\(leg.vpc.rapidChargeMode.map(String.init) ?? "n/a") usb=\(leg.vpc.alwaysOnUSBMode.map(String.init) ?? "n/a") fn=\(leg.vpc.fnLockMode.map(String.init) ?? "n/a") daemon=\(leg.vpc.hasConservationDaemon)")
+        print("LegionEC    : avail=\(leg.ec.available) mode=\(leg.ec.mode?.title ?? "n/a") activePL=\(leg.ec.activePL1W.map(String.init) ?? "?")/\(leg.ec.activePL2W.map(String.init) ?? "?")W sen1=\(leg.ec.skinTempC.map(String.init) ?? "?")C epp=\(leg.ec.epp.map(String.init) ?? "?")")
+        print("NVRM dGPU   : present=\(leg.dgpu.present) state=\(leg.dgpu.powerState) rtd3=\(leg.dgpu.isSuspendedRTD3) pstate=\(leg.dgpu.pState) temp=\(leg.dgpu.tempC.map { "\($0)C" } ?? "n/a")")
+        #else
         let smc = SMCService()
         let ioRep = IOReportService()
         let bio = BatteryIOService()
@@ -412,6 +526,7 @@ struct PowerXSSMain {
                      sankey.chipW, socData.cpuTotalW, socData.cpuPerformanceW, socData.cpuEfficiencyW, socData.gpuW, socData.dramW, socData.aneW,
                      sankey.displayW, sankey.otherSystemW, sankey.batteryChargeW))
         print("Capabilities: SMC(CHTE=\(smcData.hasCHTE) CHIE=\(smcData.hasCHIE) ACLC=\(smcData.hasACLC) CHLT=\(snap.systemNativeLimit.map(String.init) ?? "none")) | PowerUI(supported=\(nat.supported) limit=\(nat.limit)% steps=\(nat.steps)) | Helper(running=\(hStat.isInstalledAndRunning))")
+        #endif
     }
 
     private static func runSelfTestLive() {
@@ -423,6 +538,61 @@ struct PowerXSSMain {
             fputs("[FAIL] \(name): \(detail)\n", stderr)
             failed = true
         }
+
+        #if arch(x86_64)
+        // 1. VirtualSMC / SMCProcessor RAPL read check
+        let smc = SMCService()
+        let sData = smc.sample()
+        if let pkg = sData.cpuPackageW, pkg >= 0, pkg < 500 {
+            pass("VirtualSMC RAPL", String(format: "PCPT=%.2fW cores=%.2fW iGPU=%.2fW coreTemps=%d",
+                                           pkg, sData.cpuCoresW ?? 0, sData.iGPUW ?? 0, sData.cpuCoreTempsC.count))
+        } else {
+            fail("VirtualSMC RAPL", "PCPT missing or out of range: \(String(describing: sData.cpuPackageW))")
+        }
+
+        // 2. BatteryIOService check (verify percentage is normalized 0...100)
+        let bio = BatteryIOService()
+        let bData = bio.sample()
+        if (0...100).contains(bData.uiPercent) && bData.designMAH > 1000 && bData.rawMaxMAH > 1000 {
+            pass("BatteryIOService", "ui=\(bData.uiPercent)% max=\(bData.rawMaxMAH)mAh design=\(bData.designMAH)mAh cycles=\(bData.cycleCount)")
+        } else {
+            fail("BatteryIOService", "ui=\(bData.uiPercent) max=\(bData.rawMaxMAH) design=\(bData.designMAH)")
+        }
+
+        // 3. LegionPlatformService IdeaVPC / ECMode / NVRM read-only check
+        let legSvc = LegionPlatformService()
+        let leg = legSvc.sample(allowActiveDGPUPoll: true)
+        if leg.vpc.available {
+            pass("IdeaVPC", "cons=\(String(describing: leg.vpc.conservationMode)) rapid=\(String(describing: leg.vpc.rapidChargeMode)) usb=\(String(describing: leg.vpc.alwaysOnUSBMode)) fn=\(String(describing: leg.vpc.fnLockMode))")
+        } else {
+            fail("IdeaVPC", "IdeaVPC service not found")
+        }
+        if leg.ec.available {
+            pass("LegionECMode", "mode=\(leg.ec.mode?.title ?? "n/a") PL=\(leg.ec.activePL1W ?? 0)/\(leg.ec.activePL2W ?? 0)W sen1=\(leg.ec.skinTempC ?? -1)C epp=\(leg.ec.epp ?? -1)")
+        } else {
+            fail("LegionECMode", "debug.legionec.status unavailable")
+        }
+        pass("NVRM dGPU", "present=\(leg.dgpu.present) state=\(leg.dgpu.powerState) rtd3=\(leg.dgpu.isSuspendedRTD3)")
+
+        // 4. ProcessEnergyService 2-sample delta check
+        let procSvc = ProcessEnergyService()
+        _ = procSvc.sampleTopProcesses(limit: 6)
+        Thread.sleep(forTimeInterval: 0.6)
+        let procs = procSvc.sampleTopProcesses(limit: 6)
+        if !procs.isEmpty {
+            pass("ProcessEnergyService", "topCount=\(procs.count) first=\(procs[0].name)(\(String(format: "%.1f%%", procs[0].cpuPercent)))")
+        } else {
+            fail("ProcessEnergyService", "returned 0 processes")
+        }
+
+        // 5. HealthStore SQLite check
+        let store = HealthStore()
+        let recs = store.recentRecords(limit: 5)
+        pass("HealthStore", "recentRecords=\(recs.count)")
+
+        if failed { exit(1) }
+        return
+        #else
 
         // 1. SMCService read check
         let smc = SMCService()
@@ -509,5 +679,6 @@ struct PowerXSSMain {
         if failed {
             exit(1)
         }
+        #endif
     }
 }

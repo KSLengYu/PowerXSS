@@ -21,12 +21,15 @@ struct LogicTestsRunner {
         testThermalHysteresis()
         testCalibrationStateMachine()
         testScheduleFiring()
-        print("[PASS] Swift Sankey conservation, policy hysteresis, calibration FSM & schedule tests")
+        testLegionDecodersAndParsers()
+        testLegionSankeyConservation()
+        print("[PASS] Swift Sankey conservation, policy hysteresis, calibration FSM, schedule & Legion tests")
     }
 
     static func testSankeyConservation() {
         // Case A: Plugged in, charging battery (Adapter 45W -> System 25W + Battery 20W)
         var snap = PowerSnapshot()
+        snap.platformMode = .appleSilicon
         snap.physicalCableAttached = true
         snap.adapterInputW = 45.0
         snap.systemLoadW = 25.0
@@ -190,5 +193,59 @@ struct LogicTestsRunner {
         expect(key1 == "2026-12-25", "Friday 08:30 should fire weekday rule")
         rule.lastTriggeredDayKey = key1
         expect(ScheduleEvaluator.shouldFire(rule: rule, at: friMorning, calendar: cal) == nil, "Same day must not double-fire")
+    }
+
+    static func testLegionDecodersAndParsers() {
+        // Real VirtualSMC captured bytes from Lenovo Legion Pro 5 16IAX10
+        expect(approx(SMCService.decodeSP96([0x04, 0x98]) ?? -1, 18.375, eps: 1e-4), "PC0C sp96 decode mismatch")
+        expect(approx(SMCService.decodeSP96([0x00, 0xb8]) ?? -1, 2.875, eps: 1e-4), "PCPG sp96 decode mismatch")
+        expect(approx(SMCService.decodeSP96([0x07, 0xdd]) ?? -1, 31.453125, eps: 1e-4), "PCPT sp96 decode mismatch")
+        expect(approx(SMCService.decodeSP78([0x34, 0x00]) ?? -1, 52.0, eps: 1e-4), "TC5C sp78 decode mismatch")
+        expect(approx(SMCService.decodeSP3C([0x11, 0xa4]) ?? -1, 1.1025390625, eps: 1e-4), "VC0C sp3c decode mismatch")
+
+        let ecRaw = "mode 0x2 (balanced), ac 1, pl 1, target 70/125 W, active 70/125 W, tau 56 s, hw_max 145/210 W, guard 1 (cap 0 W), skin 1 (sen1 41 C, cap 0 W), epp 1 (relay 64), pkg 46 C 15 W, mchbar mapped, rewrites 1, wakes 0"
+        let ec = LegionPlatformService.parseECStatus(ecRaw)
+        expect(ec.available && ec.mode == .balanced && ec.onAC == true && ec.plManaged, "EC mode/ac/pl parse failed")
+        expect(ec.activePL1W == 70 && ec.activePL2W == 125 && ec.tauSeconds == 56, "EC PL/tau parse failed")
+        expect(ec.skinTempC == 41 && ec.epp == 64 && ec.pkgTempC == 46 && ec.pkgPowerW == 15, "EC temp/epp/pkg parse failed")
+
+        let gpuRaw = "RTX 5070 Laptop | P8 | Core:   0.0% (2835 MHz) | Mem:   0.0% ( 405 MHz) | Vid: 600 MHz | NVDEC:   0.0% | NVENC:   0.0% | VRAM: 0 / 7751 MB | Temp: 46 C"
+        let gpu = LegionPlatformService.parseNvGpuStat(gpuRaw)
+        expect(gpu != nil && gpu?.pState == "P8" && gpu?.coreClockMHz == 2835 && gpu?.memClockMHz == 405, "nvgpu_stat core/mem parse failed")
+        expect(gpu?.vramUsedMB == 0 && gpu?.vramTotalMB == 7751 && gpu?.tempC == 46, "nvgpu_stat vram/temp parse failed")
+
+        // Backwards compatibility: old saved config JSON without new Legion fields must decode cleanly
+        let legacyJSON = #"{"enabled":true,"engineMode":"hardwareSMC","targetLimit":85}"#.data(using: .utf8)!
+        let decoded = try? JSONDecoder().decode(ChargePolicyConfig.self, from: legacyJSON)
+        expect(decoded?.targetLimit == 85 && decoded?.menuShowECMode == false && decoded?.legionWantedConservation == nil,
+               "Legacy ChargePolicyConfig JSON must decode with defaults")
+    }
+
+    static func testLegionSankeyConservation() {
+        // Case A: AC partial metering (no fake wall/board watts)
+        var ac = PowerSnapshot()
+        ac.platformMode = .legionHackintosh
+        ac.physicalCableAttached = true
+        ac.externalConnected = true
+        ac.isPartialACMetering = true
+        ac.batteryNetW = 12.0
+        ac.soc = SoCPowerBreakdown(cpuTotalW: 18.0, gpuW: 3.0, uncoreW: 10.0, packageSMC_W: 31.0)
+        let gAC = SankeyGraphModel.build(from: ac)
+        expect(approx(gAC.adapterInW, 43.0) && approx(gAC.totalBusW, 43.0), "Legion AC should sum measured RAPL + charge only")
+        expect(approx(gAC.chipW, 18.0) && approx(gAC.displayW, 3.0) && approx(gAC.otherSystemW, 10.0) && approx(gAC.batteryChargeW, 12.0),
+               "Legion AC sink split mismatch")
+
+        // Case B: DC battery-only (strictly energy-conserving with remainder = board + display)
+        var dc = PowerSnapshot()
+        dc.platformMode = .legionHackintosh
+        dc.physicalCableAttached = false
+        dc.externalConnected = false
+        dc.isPartialACMetering = false
+        dc.batteryNetW = -28.0
+        dc.soc = SoCPowerBreakdown(cpuTotalW: 9.0, gpuW: 2.0, uncoreW: 4.0, packageSMC_W: 15.0)
+        let gDC = SankeyGraphModel.build(from: dc)
+        expect(gDC.adapterInW == 0 && approx(gDC.batteryDischargeW, 28.0), "Legion DC discharge mismatch")
+        expect(approx(gDC.chipW + gDC.displayW + gDC.otherSystemW, 28.0) && approx(gDC.otherSystemW, 17.0),
+               "Legion DC remainder must equal battery - cores - igpu")
     }
 }

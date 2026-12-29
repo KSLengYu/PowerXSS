@@ -38,11 +38,17 @@ public final class BatteryIOService: @unchecked Sendable {
     public func sample() -> BatteryIOTelemetry {
         var out = BatteryIOTelemetry()
 
-        // 1. Time remaining from IOPSCopyPowerSourcesInfo
+        // 1. Time remaining & fallback percentage from IOPSCopyPowerSourcesInfo
+        var iopsPercent: Int? = nil
         if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
            let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef],
            let first = list.first,
            let desc = IOPSGetPowerSourceDescription(blob, first)?.takeUnretainedValue() as? [String: Any] {
+            if let cur = desc[kIOPSCurrentCapacityKey as String] as? Int,
+               let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int,
+               maxCap > 0 {
+                iopsPercent = min(100, max(0, Int((Double(cur) / Double(maxCap) * 100.0).rounded())))
+            }
             if let isChg = desc[kIOPSIsChargingKey as String] as? Bool, isChg {
                 if let ttf = desc[kIOPSTimeToFullChargeKey as String] as? Int, ttf > 0, ttf < 6000 {
                     out.timeRemainingMin = ttf
@@ -65,11 +71,24 @@ public final class BatteryIOService: @unchecked Sendable {
             return out
         }
 
-        out.uiPercent = (dict["CurrentCapacity"] as? Int) ?? 0
+        let rawCapProp = (dict["CurrentCapacity"] as? Int) ?? 0
+        let maxCapProp = (dict["MaxCapacity"] as? Int) ?? 0
         out.rawCurrentMAH = (dict["AppleRawCurrentCapacity"] as? Int) ?? 0
         out.rawMaxMAH = (dict["AppleRawMaxCapacity"] as? Int) ?? 0
         out.nominalMaxMAH = (dict["NominalChargeCapacity"] as? Int) ?? 0
         out.designMAH = (dict["DesignCapacity"] as? Int) ?? 0
+        if let batData = dict["BatteryData"] as? [String: Any],
+           let soc = batData["StateOfCharge"] as? Int, (0...100).contains(soc) {
+            out.uiPercent = soc
+        } else if (0...100).contains(rawCapProp) && maxCapProp == 100 {
+            out.uiPercent = rawCapProp
+        } else if out.rawMaxMAH > 0 && out.rawCurrentMAH >= 0 {
+            out.uiPercent = min(100, max(0, Int((Double(out.rawCurrentMAH) / Double(out.rawMaxMAH) * 100.0).rounded())))
+        } else if let iopsPercent {
+            out.uiPercent = iopsPercent
+        } else if maxCapProp > 0 && rawCapProp >= 0 {
+            out.uiPercent = min(100, max(0, Int((Double(rawCapProp) / Double(maxCapProp) * 100.0).rounded())))
+        }
         out.cycleCount = (dict["CycleCount"] as? Int) ?? 0
         out.voltageMV = (dict["Voltage"] as? Int) ?? 0
         out.amperageMA = (dict["InstantAmperage"] as? Int) ?? (dict["Amperage"] as? Int) ?? 0

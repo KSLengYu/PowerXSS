@@ -25,6 +25,7 @@ swiftc -O \
     "$TMP_BIN/PowerUIBridge.o" \
     "$ROOT_DIR/Sources/PowerXSS/Models/TelemetryModels.swift" \
     "$ROOT_DIR/Sources/PowerXSS/Models/PolicyModels.swift" \
+    "$ROOT_DIR/Sources/PowerXSS/Services/LegionPlatformService.swift" \
     "$ROOT_DIR/Sources/PowerXSS/Services/SMCService.swift" \
     "$ROOT_DIR/Sources/PowerXSS/Services/IOReportService.swift" \
     "$ROOT_DIR/Sources/PowerXSS/Services/BatteryIOService.swift" \
@@ -43,6 +44,7 @@ swiftc -O \
     "$TMP_BIN/PowerUIBridge.o" \
     "$ROOT_DIR/Sources/PowerXSS/Models/TelemetryModels.swift" \
     "$ROOT_DIR/Sources/PowerXSS/Models/PolicyModels.swift" \
+    "$ROOT_DIR/Sources/PowerXSS/Services/LegionPlatformService.swift" \
     "$ROOT_DIR/Sources/PowerXSS/Services/SMCService.swift" \
     "$ROOT_DIR/Sources/PowerXSS/Services/IOReportService.swift" \
     "$ROOT_DIR/Sources/PowerXSS/Services/BatteryIOService.swift" \
@@ -61,16 +63,20 @@ if [ "${1:-}" = "--unit-only" ]; then
 fi
 
 echo "=== [3/4] Running Helper Binary Read-Only SMC Probe ==="
-HELPER_BIN="$ROOT_DIR/dist/PowerXSS.app/Contents/Resources/com.powerxss.helper"
-if [ -x "$HELPER_BIN" ]; then
-    PROBE_OUT="$("$HELPER_BIN" --probe)"
-    echo "$PROBE_OUT"
-    echo "$PROBE_OUT" | grep -q "OK v2 chgCap=ok adpCap=ok ledCap=ok" || {
-        echo "[FAIL] Helper --probe did not report OK v2 with all channels ok" >&2
-        exit 1
-    }
+if [ "$(uname -m)" != "arm64" ]; then
+    echo "Skipped helper probe on $(uname -m) (zero-root Legion Hackintosh mode)."
 else
-    echo "Skipped helper probe (run ./build.sh first)."
+    HELPER_BIN="$ROOT_DIR/dist/PowerXSS.app/Contents/Resources/com.powerxss.helper"
+    if [ -x "$HELPER_BIN" ]; then
+        PROBE_OUT="$("$HELPER_BIN" --probe)"
+        echo "$PROBE_OUT"
+        echo "$PROBE_OUT" | grep -q "OK v2 chgCap=ok adpCap=ok ledCap=ok" || {
+            echo "[FAIL] Helper --probe did not report OK v2 with all channels ok" >&2
+            exit 1
+        }
+    else
+        echo "Skipped helper probe (run ./build.sh first)."
+    fi
 fi
 
 echo "=== [4/4] Running Live Non-Destructive Integration Self-Test ==="

@@ -19,11 +19,23 @@ public enum StatusBarIconRenderer {
             parts.append("\(pct)%")
         }
         if config.menuShowWatts {
-            let w = snapshot.physicalCableAttached ? snapshot.adapterInputW : max(snapshot.systemLoadW, abs(snapshot.batteryNetW))
+            let w: Double
+            if snapshot.platformMode == .legionHackintosh {
+                w = SankeyGraphModel.build(from: snapshot).totalBusW
+            } else {
+                w = snapshot.physicalCableAttached ? snapshot.adapterInputW : max(snapshot.systemLoadW, abs(snapshot.batteryNetW))
+            }
             parts.append(String(format: "%.0fW", w))
         }
-        if config.menuShowTemp && snapshot.batteryTempC > 1 {
-            parts.append(String(format: "%.0f°", snapshot.batteryTempC))
+        if config.menuShowTemp {
+            let t = snapshot.batteryTempC > 1 ? snapshot.batteryTempC : (snapshot.cpuPackageTempC ?? 0)
+            if t > 1 {
+                parts.append(String(format: "%.0f°", t))
+            }
+        }
+        if config.menuShowECMode && snapshot.platformMode == .legionHackintosh,
+           let mode = snapshot.legion.ec.mode {
+            parts.append(mode.shortBadge)
         }
 
         let text = parts.isEmpty ? "\(pct)%" : parts.joined(separator: " ")

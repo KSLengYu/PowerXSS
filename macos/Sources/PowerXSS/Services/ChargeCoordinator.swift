@@ -556,12 +556,15 @@ public final class ChargeCoordinator: ObservableObject {
 
     public var onStatusBarNeedsUpdate: (() -> Void)?
 
+    public let platformMode: PlatformHardwareMode = .current
+    public let legionService = LegionPlatformService()
     private let smcService = SMCService()
     private let ioReportService = IOReportService()
     private let batteryIOService = BatteryIOService()
     public let helperClient = HelperClient()
     private let healthStore = HealthStore()
     private let processService = ProcessEnergyService()
+    private var wakeObserver: NSObjectProtocol?
 
     private var timer: Timer?
     private var isPopoverOpen: Bool = false
@@ -610,25 +613,50 @@ public final class ChargeCoordinator: ObservableObject {
 
         let helper = helperClient
         let hStore = healthStore
-        ioQueue.async { [weak self] in
-            let hStat = helper.ping()
-            let natStat = helper.readNativeChargeLimit()
-            let history = hStore.recentRecords()
-            let supportsHigh = Self.detectHighPowerModeSupport()
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.helperStatus = hStat
-                self.nativeChargeStatus = natStat
-                self.healthHistory = history
-                self.supportsHighPowerMode = supportsHigh
-                if !hasSavedConfig && !hStat.isInstalledAndRunning && natStat.supported {
-                    self.isApplyingInitialDefaults = true
-                    self.config.engineMode = .nativeSystem
-                    self.config.targetLimit = natStat.limit < 100 ? natStat.limit : 80
-                    self.isApplyingInitialDefaults = false
+        let mode = platformMode
+        if mode == .appleSilicon {
+            ioQueue.async { [weak self] in
+                let hStat = helper.ping()
+                let natStat = helper.readNativeChargeLimit()
+                let history = hStore.recentRecords()
+                let supportsHigh = Self.detectHighPowerModeSupport()
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.helperStatus = hStat
+                    self.nativeChargeStatus = natStat
+                    self.healthHistory = history
+                    self.supportsHighPowerMode = supportsHigh
+                    if !hasSavedConfig && !hStat.isInstalledAndRunning && natStat.supported {
+                        self.isApplyingInitialDefaults = true
+                        self.config.engineMode = .nativeSystem
+                        self.config.targetLimit = natStat.limit < 100 ? natStat.limit : 80
+                        self.isApplyingInitialDefaults = false
+                    }
+                    self.evaluateAndApplyPolicy(forceSend: false)
+                    self.onStatusBarNeedsUpdate?()
                 }
-                self.evaluateAndApplyPolicy(forceSend: false)
-                self.onStatusBarNeedsUpdate?()
+            }
+        } else {
+            ioQueue.async { [weak self] in
+                let history = hStore.recentRecords()
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.healthHistory = history
+                }
+            }
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          !self.legionService.hasConservationDaemon,
+                          self.config.legionWantedConservation == true else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                        self?.setLegionConservation(true)
+                    }
+                }
             }
         }
 
@@ -649,6 +677,7 @@ public final class ChargeCoordinator: ObservableObject {
     }
 
     private func probeStatusesAsync() {
+        guard platformMode == .appleSilicon else { return }
         guard !isStatusProbeInFlight else { return }
         isStatusProbeInFlight = true
         let helper = helperClient
@@ -709,6 +738,8 @@ public final class ChargeCoordinator: ObservableObject {
         let smcSvc = smcService
         let ioRepSvc = ioReportService
         let bioSvc = batteryIOService
+        let legionSvc = legionService
+        let mode = platformMode
         let hStore = healthStore
         let procSvc = processService
         let shouldSampleProcs = isPopoverOpen && isProcessTabVisible
@@ -718,7 +749,73 @@ public final class ChargeCoordinator: ObservableObject {
             let bio = bioSvc.sample()
 
             var snap = PowerSnapshot()
+            snap.platformMode = mode
             snap.timestamp = Date()
+
+            if mode == .legionHackintosh {
+                let leg = legionSvc.sample(allowActiveDGPUPoll: fullTelemetry)
+                var legWithFlag = leg
+                let pkgW = smc.cpuPackageW ?? leg.ec.pkgPowerW.map(Double.init) ?? 0
+                let coresW = smc.cpuCoresW ?? 0
+                let igpuW = smc.iGPUW ?? 0
+                let uncoreW = max(0, pkgW - coresW - igpuW)
+                legWithFlag.hasRAPL = (smc.cpuPackageW != nil || smc.cpuCoresW != nil || smc.iGPUW != nil)
+
+                snap.uiPercent = bio.uiPercent
+                snap.hardwarePercent = (bio.rawMaxMAH > 0 && bio.rawCurrentMAH > 0)
+                    ? (Double(bio.rawCurrentMAH) / Double(bio.rawMaxMAH)) * 100.0
+                    : Double(bio.uiPercent)
+
+                let batV = Double(bio.voltageMV) / 1000.0
+                let batA = Double(bio.amperageMA) / 1000.0
+                snap.batteryVoltageV = batV
+                snap.batteryCurrentA = batA
+                snap.batteryNetW = batV * batA
+                snap.adapterRatedWatts = bio.adapterWatts
+                snap.adapterDescription = bio.adapterDesc
+                snap.cellVoltagesMV = bio.cellVoltagesMV
+                snap.batteryTempC = bio.tempC
+                snap.cpuPackageTempC = smc.cpuPackageTempC
+                snap.cpuCoreTempsC = smc.cpuCoreTempsC
+                snap.cpuVcoreV = smc.cpuVcoreV
+                snap.rawCurrentMAH = bio.rawCurrentMAH
+                snap.rawMaxMAH = bio.rawMaxMAH
+                snap.nominalMaxMAH = bio.nominalMaxMAH
+                snap.designCapacityMAH = bio.designMAH
+                snap.cycleCount = bio.cycleCount
+                snap.timeRemainingMinutes = bio.timeRemainingMin
+                snap.physicalCableAttached = bio.externalConnected || bio.adapterDictNonEmpty
+                snap.externalConnected = bio.externalConnected
+                snap.isCharging = bio.isCharging
+                snap.isFullyCharged = bio.fullyCharged
+                snap.isPartialACMetering = snap.physicalCableAttached
+                snap.soc = SoCPowerBreakdown(
+                    cpuTotalW: coresW,
+                    gpuW: igpuW,
+                    uncoreW: uncoreW,
+                    packageSMC_W: pkgW
+                )
+                snap.systemLoadW = snap.physicalCableAttached ? pkgW : max(0.2, abs(snap.batteryNetW), pkgW)
+                snap.legion = legWithFlag
+
+                let newSankey = SankeyGraphModel.build(from: snap)
+                hStore.recordIfDue(from: snap)
+                let sampledProcs = shouldSampleProcs ? procSvc.sampleTopProcesses() : nil
+
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isSamplingInFlight = false
+                    self.snapshot = snap
+                    self.sankey = newSankey
+                    if let sampledProcs, self.isPopoverOpen && self.isProcessTabVisible {
+                        self.topProcesses = sampledProcs
+                    }
+                    self.evaluateAndApplyPolicy(forceSend: false)
+                    self.onStatusBarNeedsUpdate?()
+                }
+                return
+            }
+
             snap.uiPercent = smc.uiPercent ?? bio.uiPercent
             if bio.rawMaxMAH > 0 && bio.rawCurrentMAH > 0 {
                 snap.hardwarePercent = (Double(bio.rawCurrentMAH) / Double(bio.rawMaxMAH)) * 100.0
@@ -805,6 +902,29 @@ public final class ChargeCoordinator: ObservableObject {
 
     // MARK: - Policy Application
     public func evaluateAndApplyPolicy(forceSend: Bool) {
+        if platformMode == .legionHackintosh {
+            let s = snapshot
+            if !s.physicalCableAttached {
+                activeAction = .legionBatteryDischarging
+                updateSleepAssertion(keepAwake: false, reason: "")
+                return
+            }
+            if s.legion.vpc.conservationMode == true {
+                activeAction = (s.isCharging || s.batteryNetW > 0.15)
+                    ? .legionConservationCharging
+                    : .legionConservationHolding
+            } else if s.legion.vpc.rapidChargeMode == true {
+                activeAction = .legionRapidCharging
+            } else if s.isFullyCharged {
+                activeAction = .holdingAtLimit(target: 100, resumeAt: 95)
+            } else {
+                activeAction = .legionNormalCharging
+            }
+            let keepAwake = config.preventSleepUntilLimit && (s.isCharging || s.batteryNetW > 0.15)
+            updateSleepAssertion(keepAwake: keepAwake, reason: activeAction.shortLabel)
+            return
+        }
+
         let pct = snapshot.effectivePercent(useHardware: config.useHardwarePercent)
         let clamshell = Self.isBuiltInDisplayClosedWithExternalActive()
 
@@ -938,6 +1058,22 @@ public final class ChargeCoordinator: ObservableObject {
         })
 
         switch host {
+        case "conservation":
+            guard platformMode == .legionHackintosh else { return false }
+            let on = (query["on"] ?? "1") != "0"
+            setLegionConservation(on)
+            return true
+        case "rapid":
+            guard platformMode == .legionHackintosh else { return false }
+            let on = (query["on"] ?? "1") != "0"
+            setLegionRapidCharge(on)
+            return true
+        case "ecmode":
+            guard platformMode == .legionHackintosh,
+                  let raw = query["mode"] ?? query["value"],
+                  let mode = LegionECModeOption.fromQuery(raw) else { return false }
+            setLegionECMode(mode)
+            return true
         case "limit":
             guard let valStr = query["value"], let val = Int(valStr) else { return false }
             manualTopUpActive = false
@@ -1095,9 +1231,92 @@ public final class ChargeCoordinator: ObservableObject {
         }
     }
 
+    public func setLegionConservation(_ enabled: Bool) {
+        guard platformMode == .legionHackintosh else { return }
+        config.legionWantedConservation = enabled
+        let svc = legionService
+        ioQueue.async { [weak self] in
+            let ok = svc.setConservationMode(enabled)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !ok {
+                    self.statusBannerMessage = "设置电池养护模式失败（请确认 IdeaVPC 已加载）。"
+                }
+                self.refreshNow(fullTelemetry: true)
+            }
+        }
+    }
+
+    public func setLegionRapidCharge(_ enabled: Bool) {
+        guard platformMode == .legionHackintosh else { return }
+        if enabled {
+            config.legionWantedConservation = false
+        }
+        let svc = legionService
+        ioQueue.async { [weak self] in
+            let ok = svc.setRapidChargeMode(enabled)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !ok {
+                    self.statusBannerMessage = "设置快速充电失败（请确认 IdeaVPC 已加载）。"
+                }
+                self.refreshNow(fullTelemetry: true)
+            }
+        }
+    }
+
+    public func setLegionAlwaysOnUSB(_ enabled: Bool) {
+        guard platformMode == .legionHackintosh else { return }
+        let svc = legionService
+        ioQueue.async { [weak self] in
+            let ok = svc.setAlwaysOnUSBMode(enabled)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !ok {
+                    self.statusBannerMessage = "设置关机 USB 供电失败。"
+                }
+                self.refreshNow(fullTelemetry: true)
+            }
+        }
+    }
+
+    public func setLegionFnLock(_ enabled: Bool) {
+        guard platformMode == .legionHackintosh else { return }
+        let svc = legionService
+        ioQueue.async { [weak self] in
+            let ok = svc.setFnLockMode(enabled)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !ok {
+                    self.statusBannerMessage = "设置 Fn 键锁定失败。"
+                }
+                self.refreshNow(fullTelemetry: true)
+            }
+        }
+    }
+
+    public func setLegionECMode(_ mode: LegionECModeOption) {
+        guard platformMode == .legionHackintosh else { return }
+        let svc = legionService
+        ioQueue.async { [weak self] in
+            let ok = svc.setECMode(mode)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !ok {
+                    self.statusBannerMessage = "切换 EC 性能模式失败（debug.legionec.mode）。"
+                }
+                self.refreshNow(fullTelemetry: true)
+            }
+        }
+    }
+
     public func handleAppWillTerminate() {
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
         updateSleepAssertion(keepAwake: false, reason: "")
-        if config.releaseOnQuit && helperStatus.isInstalledAndRunning {
+        if platformMode == .appleSilicon && config.releaseOnQuit && helperStatus.isInstalledAndRunning {
             helperClient.resetHardware()
         }
     }

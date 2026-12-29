@@ -4,7 +4,7 @@
 
 <div align="center">
   <h1><b>PowerXSS</b></h1>
-  <p><i>Battery charge-limit and live power-flow utility for Apple Silicon Macs (macOS &amp; bare-metal Windows 11 ARM64)</i></p>
+  <p><i>Battery charge-limit and live power-flow utility for Apple Silicon Macs (macOS &amp; bare-metal Windows 11 ARM64) and x86_64 Hackintosh (VirtualSMC / Lenovo YogaSMC)</i></p>
 
   [![Build](https://github.com/KSLengYu/PowerXSS/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/KSLengYu/PowerXSS/actions/workflows/build.yml)
   [![Release](https://img.shields.io/github/v/release/KSLengYu/PowerXSS?label=Releases)](https://github.com/KSLengYu/PowerXSS/releases/latest)
@@ -23,14 +23,21 @@ PowerXSS is split into `macos/` and `windows/` directories on `main`.
       <td align="center">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="./assets/preview-macos-dark.png">
-          <img src="./assets/preview-macos.png" width="320" alt="PowerXSS macOS">
+          <img src="./assets/preview-macos.png" width="250" alt="PowerXSS macOS Apple Silicon">
         </picture><br />
         <sub><b>macOS</b> (Apple Silicon)</sub>
       </td>
       <td align="center">
         <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/preview-legion-dark.png">
+          <img src="./assets/preview-legion.png" width="250" alt="PowerXSS macOS Hackintosh x86_64">
+        </picture><br />
+        <sub><b>macOS</b> (Hackintosh x86_64)</sub>
+      </td>
+      <td align="center">
+        <picture>
           <source media="(prefers-color-scheme: dark)" srcset="./assets/preview-windows-dark.png">
-          <img src="./assets/preview-windows.png" width="320" alt="PowerXSS Windows 11 ARM64">
+          <img src="./assets/preview-windows.png" width="250" alt="PowerXSS Windows 11 ARM64">
         </picture><br />
         <sub><b>Windows 11 ARM64</b> (bare metal)</sub>
       </td>
@@ -43,6 +50,7 @@ PowerXSS is split into `macos/` and `windows/` directories on `main`.
 | Package | Target | Download |
 | :---: | :--- | :---: |
 | **PowerXSS-macOS-arm64.dmg** | Apple Silicon macOS (tested on macOS 26.6.2 Tahoe; older versions untested) | [Releases](https://github.com/KSLengYu/PowerXSS/releases/latest) / [Direct Download](https://github.com/KSLengYu/PowerXSS/releases/latest/download/PowerXSS-macOS-arm64.dmg) |
+| **PowerXSS-macOS-x86_64.dmg** | x86_64 Hackintosh: VirtualSMC RAPL + Lenovo YogaSMC `IdeaVPC` (tested on Legion Pro 5 16IAX10, macOS 26.7.3) | [Releases](https://github.com/KSLengYu/PowerXSS/releases/latest) / [Direct Download](https://github.com/KSLengYu/PowerXSS/releases/latest/download/PowerXSS-macOS-x86_64.dmg) |
 | **PowerXSS-Windows-ARM64.exe** | Bare-metal Windows 11 ARM64 on Apple Silicon (single-file) | [Releases](https://github.com/KSLengYu/PowerXSS/releases/latest) / [Direct Download](https://github.com/KSLengYu/PowerXSS/releases/latest/download/PowerXSS-Windows-ARM64.exe) |
 
 > [!NOTE]
@@ -50,7 +58,7 @@ PowerXSS is split into `macos/` and `windows/` directories on `main`.
 
 ## Directories
 
-- `macos/`: native SwiftUI menu bar app (tested on macOS 26.6.2 Tahoe; older versions untested; native `PowerUI.framework` limit requires macOS 26.4+). Text-only menu bar readout, two-column direct Sankey diagram, and optional `com.powerxss.helper` v2 SMC daemon.
+- `macos/`: native SwiftUI menu bar app supporting both `arm64` Apple Silicon (tested on macOS 26.6.2 Tahoe; native `PowerUI.framework` limit requires macOS 26.4+; optional `com.powerxss.helper` v2 SMC daemon) and `x86_64` Hackintosh (zero root; `VirtualSMC` RAPL + Lenovo `YogaSMC` `IdeaVPC`, tested on Legion Pro 5 16IAX10, macOS 26.7.3).
 - `windows/`: Avalonia `11.3.17` / `.NET 10` system tray app for bare-metal Windows 11 ARM64 on Apple Silicon, talking directly to `AppleSmcGpio 0.7.9.0+` from `KSLengYu/win11-m1pro`, plus an optional v4 driver patch.
 
 ## What works on J316s (M1 Pro 16-inch)
@@ -61,6 +69,13 @@ PowerXSS is split into `macos/` and `windows/` directories on `main`.
 - Dual charge-limit engines: native `PowerUI.framework` (`80-100%`, 5% steps, no root) and hardware SMC (`20-100%`, 1% step via `com.powerxss.helper` writing allowlisted `CHTE`/`CHIE`/`ACLC`).
 - Protection and automation: sailing mode hysteresis (charge to the limit, then let it drift down before recharging), auto-discharge above limit, clamshell discharge toggle, thermal pause/resume hysteresis (3°C), prevent-sleep until limit, raw hardware percentage mode (`BRSC` / raw mAh), 5-stage calibration FSM, weekday schedules, and `powerxss://` URL actions.
 - Verified with `build.sh` (`8.13s`, 0 warnings) and `test.sh` (14 C safety assertions, Swift logic tests, `com.powerxss.helper --probe` returning `OK v2 chgCap=ok adpCap=ok ledCap=ok`, and 6 `--self-test-live` checks).
+
+### macOS Hackintosh (x86_64)
+
+- Generic x86_64 Hackintosh (`VirtualSMC` + `SMCProcessor` + `SMCBatteryManager`, zero root): RAPL power flow (`PCPT`/`PCPC`/`PCPG` and derived Uncore), per-core temps, `Vcore`, normalized battery percentage (`BatteryData.StateOfCharge` / raw mAh), health history, top energy processes, and prevent-sleep while charging.
+- Lenovo Hackintosh (`YogaSMC` / `IdeaVPC`, zero root): Conservation Mode (~75-80% hardware bypass), Rapid Charge (turns Conservation Mode off automatically), Always-On USB, and Fn Lock. Automatically coordinates with `com.kslengyu.legion-conservation` when installed, or re-applies Conservation Mode 3s after wake when absent.
+- Optional Legion extensions (hidden automatically when absent): `LYLegionECMode` 5-mode switching (`debug.legionec.mode`, zero root) showing live `PL1/PL2`, `SEN1` skin temp, and `EPP`, plus `LY-NullMoth` `NVRM` read-only RTD3 status (never calls `nvgpu_stat` while `nvrm-pm` is `suspended`).
+- Verified on Lenovo Legion Pro 5 16IAX10 (Core Ultra 7 255HX, macOS 26.7.3): `PCPT=28.72W`, 20 core temps, `IdeaVPC` flags read/write, `LegionECMode` balanced `70/125W`, and `NVRM` kept in `RTD3 suspended`.
 
 ### Windows 11 ARM64 (bare metal)
 
@@ -92,7 +107,8 @@ macOS:
 ```bash
 cd macos
 chmod +x build.sh test.sh
-./build.sh
+./build.sh                  # native host arch
+./build.sh --arch x86_64    # cross-build Hackintosh app on Apple Silicon
 ./test.sh
 open dist/PowerXSS.app
 ```
@@ -109,7 +125,9 @@ Optional driver patch for `KSLengYu/win11-m1pro` (`CHTE`/`CHIE`/`ACLC` writes on
 
 ## Limitations
 
-- Apple Silicon only; Intel `BCLM` is not implemented.
+- Real Intel Mac `BCLM` charge control is not implemented; `x86_64` charge control targets Lenovo `YogaSMC` (`IdeaVPC` Conservation Mode ~75-80% and Rapid Charge, without arbitrary 1% limit or force-discharge).
+- On `x86_64` Hackintosh, wall input (`PSTR`) and backlight watts (`PDBR`) are unavailable on AC, so AC Sankey shows measured RAPL plus battery charge only; DC battery mode computes board/display remainder from battery discharge minus CPU cores and Intel iGPU.
+- `x86_64` Hackintosh build has been hardware-tested on Lenovo Legion Pro 5 16IAX10 (macOS 26.7.3) only; other Lenovo/Intel Hackintoshes have not been tested on hardware yet.
 - macOS builds are ad-hoc signed (`codesign --sign -`) and not notarized by Apple, so Gatekeeper blocks quarantined copies transferred from another Mac. If you built the app yourself or trust the binary, clear the quarantine attribute before first launch with `xattr -cr /Applications/PowerXSS.app`.
 - Tested on macOS 26.6.2 (Tahoe) only; older macOS versions are untested. On macOS < 26.4, the native `PowerUI` limit is unavailable (the SMC helper limit and power-flow view do not rely on `PowerUI`, though they have not been verified on older macOS releases).
 - macOS per-process energy ranking estimates from `proc_pid_rusage` CPU time and wakeups; macOS does not expose exact per-process hardware watts.
@@ -123,6 +141,8 @@ Optional driver patch for `KSLengYu/win11-m1pro` (`CHTE`/`CHIE`/`ACLC` writes on
 - [luyexuan0319/PowerSankey](https://github.com/luyexuan0319/PowerSankey): UI inspiration for the live power Sankey layout (no code ported).
 - [KSLengYu/win11-m1pro](https://github.com/KSLengYu/win11-m1pro) and [aurora-silicon/Glass](https://github.com/aurora-silicon/Glass): Windows `AppleSmcGpio` driver and IOCTL ABI.
 - [Asahi Linux macsmc](https://github.com/AsahiLinux/linux): public SMC key documentation and naming reference only (no GPL code copied).
+- [acidanthera/VirtualSMC](https://github.com/acidanthera/VirtualSMC) and [zhen-zen/YogaSMC](https://github.com/zhen-zen/YogaSMC): x86_64 RAPL keys and `IdeaVPC` battery/power property interface.
+- [KSLengYu/LYLegionECMode](https://github.com/KSLengYu/LYLegionECMode) and [KSLengYu/LY-NullMoth](https://github.com/KSLengYu/LY-NullMoth): Legion EC mode sysctl and `NVRM` RTD3 status interface.
 
 ## License
 

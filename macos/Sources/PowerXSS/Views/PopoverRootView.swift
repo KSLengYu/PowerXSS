@@ -132,22 +132,44 @@ public struct PopoverRootView: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 6) {
-                    quickActionButton(
-                        title: "充满",
-                        symbol: "bolt.fill",
-                        isActive: coordinator.manualTopUpActive,
-                        tint: .green
-                    ) {
-                        coordinator.toggleTopUp()
-                    }
+                    if coordinator.platformMode == .legionHackintosh {
+                        quickActionButton(
+                            title: "养护",
+                            symbol: "shield.lefthalf.filled",
+                            isActive: s.legion.vpc.conservationMode == true,
+                            tint: .green
+                        ) {
+                            coordinator.setLegionConservation(!(s.legion.vpc.conservationMode == true))
+                        }
+                        .disabled(!s.legion.vpc.available)
 
-                    quickActionButton(
-                        title: "放电",
-                        symbol: "arrow.down.circle",
-                        isActive: coordinator.manualForceDischargeActive,
-                        tint: .orange
-                    ) {
-                        coordinator.toggleForceDischarge()
+                        quickActionButton(
+                            title: "快充",
+                            symbol: "bolt.fill",
+                            isActive: s.legion.vpc.rapidChargeMode == true,
+                            tint: .orange
+                        ) {
+                            coordinator.setLegionRapidCharge(!(s.legion.vpc.rapidChargeMode == true))
+                        }
+                        .disabled(!s.legion.vpc.available)
+                    } else {
+                        quickActionButton(
+                            title: "充满",
+                            symbol: "bolt.fill",
+                            isActive: coordinator.manualTopUpActive,
+                            tint: .green
+                        ) {
+                            coordinator.toggleTopUp()
+                        }
+
+                        quickActionButton(
+                            title: "放电",
+                            symbol: "arrow.down.circle",
+                            isActive: coordinator.manualForceDischargeActive,
+                            tint: .orange
+                        ) {
+                            coordinator.toggleForceDischarge()
+                        }
                     }
                 }
             }
@@ -186,8 +208,11 @@ public struct PopoverRootView: View {
             )
 
             // 3. Neutral Section Switcher
+            let visibleTabs: [PopoverSectionTab] = coordinator.platformMode == .legionHackintosh
+                ? [.control, .health, .settings]
+                : PopoverSectionTab.allCases
             NeutralSegmentedControl(
-                options: PopoverSectionTab.allCases.map { ($0, $0.rawValue) },
+                options: visibleTabs.map { ($0, $0.rawValue) },
                 selection: $activeTab
             )
 
@@ -247,14 +272,14 @@ public struct PopoverRootView: View {
 
     private var statusDotColor: Color {
         switch coordinator.activeAction {
-        case .holdingAtLimit: return .green
+        case .holdingAtLimit, .legionConservationHolding: return .green
         case .nativeSystemManaged(let l):
             return (coordinator.snapshot.physicalCableAttached && !coordinator.snapshot.isCharging && l < 100) ? .green : .accentColor
-        case .autoDischargingToLimit, .manualForceDischarge, .calibrating:
+        case .autoDischargingToLimit, .manualForceDischarge, .calibrating, .legionRapidCharging, .legionBatteryDischarging:
             return .orange
         case .heatPaused:
             return .red
-        case .chargingToLimit, .manualTopUpToFull:
+        case .chargingToLimit, .manualTopUpToFull, .legionConservationCharging, .legionNormalCharging:
             return .accentColor
         case .monitoringOnly:
             return .secondary
