@@ -195,65 +195,37 @@ public sealed class ChargeCoordinator : IDisposable
         StateChanged?.Invoke();
     }
 
-    public void SetLenovoBatteryMode(LenovoBatteryMode mode)
+    private void RunPcAction(Func<(bool Ok, string Message)> action)
     {
         _ = Task.Run(() =>
         {
-            var (ok, msg) = _pc.SetLenovoBatteryMode(mode);
-            if (!ok) StatusBannerMessage = msg;
-            SampleOnce();
+            lock (_sampleLock)
+            {
+                if (_disposed) return;
+                var (ok, msg) = action();
+                if (!ok) StatusBannerMessage = msg;
+                SampleOnceCore();
+            }
         });
     }
 
-    public void SetLenovoAlwaysOnUsb(LenovoAlwaysOnUsbMode mode)
-    {
-        _ = Task.Run(() =>
-        {
-            var (ok, msg) = _pc.SetLenovoAlwaysOnUsb(mode);
-            if (!ok) StatusBannerMessage = msg;
-            SampleOnce();
-        });
-    }
+    public void SetLenovoBatteryMode(LenovoBatteryMode mode) =>
+        RunPcAction(() => _pc.SetLenovoBatteryMode(mode));
 
-    public void SetLenovoFnLock(bool enabled)
-    {
-        _ = Task.Run(() =>
-        {
-            var (ok, msg) = _pc.SetLenovoFnLock(enabled);
-            if (!ok) StatusBannerMessage = msg;
-            SampleOnce();
-        });
-    }
+    public void SetLenovoAlwaysOnUsb(LenovoAlwaysOnUsbMode mode) =>
+        RunPcAction(() => _pc.SetLenovoAlwaysOnUsb(mode));
 
-    public void SetLenovoSmartFanMode(int rawMode)
-    {
-        _ = Task.Run(() =>
-        {
-            var (ok, msg) = _pc.SetLenovoSmartFanMode(rawMode);
-            if (!ok) StatusBannerMessage = msg;
-            SampleOnce();
-        });
-    }
+    public void SetLenovoFnLock(bool enabled) =>
+        RunPcAction(() => _pc.SetLenovoFnLock(enabled));
 
-    public void SetAsusPerformanceMode(AsusPerformanceMode mode)
-    {
-        _ = Task.Run(() =>
-        {
-            var (ok, msg) = _pc.SetAsusPerformanceMode(mode);
-            if (!ok) StatusBannerMessage = msg;
-            SampleOnce();
-        });
-    }
+    public void SetLenovoSmartFanMode(int rawMode) =>
+        RunPcAction(() => _pc.SetLenovoSmartFanMode(rawMode));
 
-    public void SetAcerChargeLimit(bool enabled)
-    {
-        _ = Task.Run(() =>
-        {
-            var (ok, msg) = _pc.SetAcerChargeLimit(enabled);
-            if (!ok) StatusBannerMessage = msg;
-            SampleOnce();
-        });
-    }
+    public void SetAsusPerformanceMode(AsusPerformanceMode mode) =>
+        RunPcAction(() => _pc.SetAsusPerformanceMode(mode));
+
+    public void SetAcerChargeLimit(bool enabled) =>
+        RunPcAction(() => _pc.SetAcerChargeLimit(enabled));
 
     public void ReleaseHardwareOnQuit()
     {

@@ -514,7 +514,7 @@ public final class LegionPlatformService: @unchecked Sendable {
             _ = readGroup.wait(timeout: .now() + 0.5)
             return nil
         }
-        _ = readGroup.wait(timeout: .now() + 1.0)
+        guard readGroup.wait(timeout: .now() + 1.0) == .success else { return nil }
         guard proc.terminationStatus == 0 else { return nil }
         return String(data: outData, encoding: .utf8) ?? ""
     }
