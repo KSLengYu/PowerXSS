@@ -23,13 +23,24 @@ int main(void) {
     assert(pv_smc_write_allowed("ACLC", 1, &aclcInvalid) == 0);
     assert(pv_smc_write_allowed("PSTR", 4, chteOff) == 0); // Read-only sensor rejected
 
+    // Intel Mac CH0J & BCLM allowlist checks
+    const uint8_t ch0jOn = 0x01, ch0jOff = 0x00, ch0jBad = 0x02;
+    assert(pv_smc_write_allowed("CH0J", 1, &ch0jOn) == 1);
+    assert(pv_smc_write_allowed("CH0J", 1, &ch0jOff) == 1);
+    assert(pv_smc_write_allowed("CH0J", 1, &ch0jBad) == 0);
+    const uint8_t bclm80 = 80, bclm19 = 19, bclm101 = 101;
+    assert(pv_smc_write_allowed("BCLM", 1, &bclm80) == 1);
+    assert(pv_smc_write_allowed("BCLM", 1, &bclm19) == 0);
+    assert(pv_smc_write_allowed("BCLM", 1, &bclm101) == 0);
+
     // 2. Hard low-battery floor (<= 10%) forces re-enable of charging & adapter
-    PVDesiredState want = { .inhibitCharge = 1, .inhibitAdapter = 1, .magSafeLED = 2, .allowSleepDischarge = 0 };
+    PVDesiredState want = { .inhibitCharge = 1, .inhibitAdapter = 1, .magSafeLED = 2, .allowSleepDischarge = 0, .bclmLimit = 80 };
     PVHardwareContext lowCtx = { .batteryPercent = 10, .cableAttached = 1, .systemSleeping = 0, .shuttingDown = 0 };
     PVSafetyDecision lowDec = pv_safety_evaluate(want, lowCtx);
     assert(lowDec.reason == PV_OVERRIDE_LOW_BATTERY);
     assert(lowDec.effective.inhibitCharge == 0);
     assert(lowDec.effective.inhibitAdapter == 0);
+    assert(lowDec.effective.bclmLimit == 100);
 
     // 3. Unplugged cable releases everything cleanly
     PVHardwareContext unpCtx = { .batteryPercent = 75, .cableAttached = 0, .systemSleeping = 0, .shuttingDown = 0 };
@@ -38,6 +49,13 @@ int main(void) {
     assert(unpDec.effective.inhibitCharge == 0);
     assert(unpDec.effective.inhibitAdapter == 0);
     assert(unpDec.effective.magSafeLED == 0);
+    assert(unpDec.effective.bclmLimit == 100);
+
+    // Shutdown also restores BCLM to 100%
+    PVHardwareContext shutCtx = { .batteryPercent = 80, .cableAttached = 1, .systemSleeping = 0, .shuttingDown = 1 };
+    PVSafetyDecision shutDec = pv_safety_evaluate(want, shutCtx);
+    assert(shutDec.reason == PV_OVERRIDE_SHUTDOWN);
+    assert(shutDec.effective.bclmLimit == 100);
 
     // 4. Sleep releases adapter disconnect unless clamshell discharge is explicitly enabled
     PVHardwareContext slpCtx = { .batteryPercent = 85, .cableAttached = 1, .systemSleeping = 1, .shuttingDown = 0 };
@@ -52,6 +70,6 @@ int main(void) {
     assert(clamDec.reason == PV_OVERRIDE_NONE);
     assert(clamDec.effective.inhibitAdapter == 1);
 
-    printf("[PASS] C safety allowlist & hardware invariant tests (14 assertions)\n");
+    printf("[PASS] C safety allowlist & hardware invariant tests (26 assertions)\n");
     return 0;
 }

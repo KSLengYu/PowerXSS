@@ -98,7 +98,7 @@ sudo launchctl bootout system /Library/LaunchDaemons/com.powerxss.helper.plist
 sudo rm -f /Library/LaunchDaemons/com.powerxss.helper.plist /Library/PrivilegedHelperTools/com.powerxss.helper /var/run/com.powerxss.helper.sock
 ```
 
-- What happens if it quits or crashes: with `Release on quit` enabled (default), exiting the app writes normal-charging defaults back to `CHTE`/`CHIE`/`ACLC`. If the helper crashes while charging is inhibited, the SMC keeps the last written state until you run `--reset-now`, restart the app, or reboot the Mac.
+- What happens if it quits or crashes: `Release on quit` defaults to `false` on macOS (so closing the app keeps your active limit) and `true` on Windows (restoring normal charging on exit). When enabled on macOS, exiting the app writes normal-charging defaults back to `CHTE`/`CHIE`/`ACLC`. If the helper crashes while charging is inhibited, the SMC keeps the last written state until you run `--reset-now`, restart the app, or reboot the Mac.
 
 ## Build and test
 

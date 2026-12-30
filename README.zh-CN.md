@@ -98,7 +98,7 @@ sudo launchctl bootout system /Library/LaunchDaemons/com.powerxss.helper.plist
 sudo rm -f /Library/LaunchDaemons/com.powerxss.helper.plist /Library/PrivilegedHelperTools/com.powerxss.helper /var/run/com.powerxss.helper.sock
 ```
 
-- 退出或异常时的行为：默认开启「退出时自动解除硬件限充锁定」，正常退出会将 `CHTE`/`CHIE`/`ACLC` 恢复为正常充电；若 helper 在停充状态意外崩溃，SMC 会保持最后一次写入的状态，执行 `--reset-now`、重启 App 或重启 Mac 即可恢复，不会永久锁死。
+- 退出或异常时的行为：「退出时自动解除硬件限充锁定」在 macOS 端默认关闭（退出应用仍保留当前限充策略），在 Windows 端默认开启。开启后正常退出会将 `CHTE`/`CHIE`/`ACLC` 恢复为正常充电；若 helper 在停充状态意外崩溃，SMC 会保持最后一次写入的状态，执行 `--reset-now`、重启 App 或重启 Mac 即可恢复，不会永久锁死。
 
 ## 构建与测试
 

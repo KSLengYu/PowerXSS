@@ -4,13 +4,38 @@ import IOKit
 // MARK: - Platform Selection
 public enum PlatformHardwareMode: String, Equatable, Sendable {
     case appleSilicon
+    case intelMac
     case legionHackintosh
+
+    public var usesAppleSMCHelper: Bool {
+        self == .appleSilicon || self == .intelMac
+    }
+
+    public static func detectX86Mode(hasVirtualSMC: Bool, hasIdeaVPC: Bool) -> PlatformHardwareMode {
+        (hasVirtualSMC || hasIdeaVPC) ? .legionHackintosh : .intelMac
+    }
+
+    #if !arch(arm64)
+    private static let detectedX86Mode: PlatformHardwareMode = {
+        func serviceExists(_ className: String) -> Bool {
+            let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(className))
+            if svc != 0 {
+                IOObjectRelease(svc)
+                return true
+            }
+            return false
+        }
+        let hasVsmc = serviceExists("VirtualSMC") || serviceExists("FakeSMC")
+        let hasVpc = serviceExists("IdeaVPC")
+        return detectX86Mode(hasVirtualSMC: hasVsmc, hasIdeaVPC: hasVpc)
+    }()
+    #endif
 
     public static var current: PlatformHardwareMode {
         #if arch(arm64)
         return .appleSilicon
         #else
-        return .legionHackintosh
+        return detectedX86Mode
         #endif
     }
 }
@@ -453,13 +478,14 @@ public final class LegionPlatformService: @unchecked Sendable {
         return Int(val)
     }
 
-    private func runProcess(executable: String, arguments: [String], timeout: TimeInterval) -> String? {
+    internal func runProcess(executable: String, arguments: [String], timeout: TimeInterval) -> String? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = arguments
         let outPipe = Pipe()
+        let errPipe = Pipe()
         proc.standardOutput = outPipe
-        proc.standardError = Pipe()
+        proc.standardError = errPipe
 
         let sem = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in sem.signal() }
@@ -469,18 +495,47 @@ public final class LegionPlatformService: @unchecked Sendable {
             return nil
         }
 
+        // Drain stdout and stderr concurrently so >64KB output cannot deadlock waiting for exit.
+        let readGroup = DispatchGroup()
+        var outData = Data()
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            _ = errPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
         if sem.wait(timeout: .now() + timeout) == .timedOut {
             proc.terminate()
+            _ = readGroup.wait(timeout: .now() + 0.5)
             return nil
         }
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        _ = readGroup.wait(timeout: .now() + 1.0)
         guard proc.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8) ?? ""
+        return String(data: outData, encoding: .utf8) ?? ""
     }
 
     // MARK: - Regex Helpers
+    private static let regexLock = NSLock()
+    private static var regexCache: [String: NSRegularExpression] = [:]
+
+    private static func cachedRegex(_ pattern: String) -> NSRegularExpression? {
+        regexLock.lock()
+        defer { regexLock.unlock() }
+        if let hit = regexCache[pattern] {
+            return hit
+        }
+        guard let compiled = try? NSRegularExpression(pattern: pattern) else { return nil }
+        regexCache[pattern] = compiled
+        return compiled
+    }
+
     private static func firstCapture(_ pattern: String, in text: String) -> String? {
-        guard let re = try? NSRegularExpression(pattern: pattern),
+        guard let re = cachedRegex(pattern),
               let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               m.numberOfRanges >= 2,
               let r = Range(m.range(at: 1), in: text) else { return nil }
@@ -493,7 +548,7 @@ public final class LegionPlatformService: @unchecked Sendable {
     }
 
     private static func twoMatch(_ pattern: String, in text: String) -> (String, String)? {
-        guard let re = try? NSRegularExpression(pattern: pattern),
+        guard let re = cachedRegex(pattern),
               let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               m.numberOfRanges >= 3,
               let r1 = Range(m.range(at: 1), in: text),

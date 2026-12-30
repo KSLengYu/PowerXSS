@@ -22,19 +22,43 @@ public sealed record PolicyDecisionOutput(
     bool NextHoldingLatch,
     bool NextHeatPaused,
     ActivePowerAction Action,
-    int TargetLimitPercentForFn7
+    int TargetLimitPercentForFn7,
+    bool ClearManualTopUp = false,
+    bool ClearManualForceDischarge = false
 );
 
 public static class ChargeDecisionEngine
 {
+    public const int ForceDischargeFloorPercent = 15;
+    public const int HardLowBatteryFloorPercent = 10;
+
     public static PolicyDecisionOutput Decide(PolicyDecisionInput input)
     {
         var cfg = input.Config;
         var effectiveLimit = Math.Clamp(cfg.TargetLimit, 20, 100);
         var resumeAt = Math.Max(20, effectiveLimit - Math.Max(2, cfg.SailingDropPercent));
 
+        if (!input.CableAttached)
+            return new(false, false, 0, false, false, false,
+                new(ActivePowerKind.MonitoringOnly, "使用电池供电"), cfg.Enabled ? effectiveLimit : 100,
+                ClearManualTopUp: true, ClearManualForceDischarge: true);
+
+        var heatTrip = cfg.HeatProtectionEnabled && input.TempC >= cfg.HeatPauseTempC;
+        var heatStay = cfg.HeatProtectionEnabled && input.WasHeatPaused
+                       && input.TempC > (cfg.HeatPauseTempC - Math.Max(1.0, cfg.HeatResumeHysteresisC));
+        var overheated = heatTrip || heatStay;
+
+        if (input.Percent < 0 || input.Percent > 100 || input.Percent <= HardLowBatteryFloorPercent)
+            return new(false, false, LedFor(cfg.MagSafePolicy, 3), false, false, overheated,
+                new(ActivePowerKind.ChargingToLimit, "低电量安全保护恢复充电"), effectiveLimit,
+                ClearManualForceDischarge: input.ManualForceDischarge);
+
         if (input.CalibrationStage != CalibrationStage.None)
         {
+            if (overheated)
+                return new(true, false, LedFor(cfg.MagSafePolicy, 3), true, false, true,
+                    new(ActivePowerKind.HeatPaused, $"高温停充 ({input.TempC:F1}°C)"), input.Percent);
+
             return input.CalibrationStage switch
             {
                 CalibrationStage.ChargeToFull => new(false, false, LedFor(cfg.MagSafePolicy, 3), true, false, false,
@@ -50,26 +74,28 @@ public static class ChargeDecisionEngine
             };
         }
 
-        if (!input.CableAttached)
-            return new(false, false, 0, false, false, false,
-                new(ActivePowerKind.MonitoringOnly, "使用电池供电"), cfg.Enabled ? effectiveLimit : 100);
-
         if (input.ManualForceDischarge)
-            return new(true, true, LedFor(cfg.MagSafePolicy, 1), false, false, false,
-                new(ActivePowerKind.ManualForceDischarge, "手动强制放电中"), 20);
+        {
+            if (input.Percent <= ForceDischargeFloorPercent)
+                return new(false, false, LedFor(cfg.MagSafePolicy, 3), false, false, overheated,
+                    new(ActivePowerKind.ChargingToLimit, $"已达 {ForceDischargeFloorPercent}% 底线，恢复供电"), effectiveLimit,
+                    ClearManualForceDischarge: true);
 
-        var heatTrip = cfg.HeatProtectionEnabled && input.TempC >= cfg.HeatPauseTempC;
-        var heatStay = cfg.HeatProtectionEnabled && input.WasHeatPaused
-                       && input.TempC > (cfg.HeatPauseTempC - Math.Max(1.0, cfg.HeatResumeHysteresisC));
-        if (heatTrip || heatStay)
-            return new(true, false, LedFor(cfg.MagSafePolicy, 2), false, input.WasHoldingAtLimit, true,
+            return new(true, true, LedFor(cfg.MagSafePolicy, 1), false, false, overheated,
+                new(ActivePowerKind.ManualForceDischarge, "手动强制放电中"), 20);
+        }
+
+        if (overheated)
+            return new(true, false, LedFor(cfg.MagSafePolicy, 3), false, input.WasHoldingAtLimit, true,
                 new(ActivePowerKind.HeatPaused, $"高温停充 ({input.TempC:F1}°C)"), input.Percent);
 
         if (input.ManualTopUp)
         {
             var done = input.Percent >= 100;
+            var keepTopUp = done && cfg.Enabled && cfg.AutoDischargeAboveLimit && effectiveLimit < 100;
             return new(false, false, LedFor(cfg.MagSafePolicy, (byte)(done ? 2 : 3)), !done && cfg.PreventSleepUntilLimit, false, false,
-                new(ActivePowerKind.ManualTopUpToFull, done ? "已临时充满 100%" : "临时充满至 100%"), 100);
+                new(ActivePowerKind.ManualTopUpToFull, done ? "已临时充满 100%" : "临时充满至 100%"), 100,
+                ClearManualTopUp: done && !keepTopUp);
         }
 
         if (!cfg.Enabled)
@@ -118,6 +144,9 @@ public static class ChargeDecisionEngine
         HashSet<string> firedMinuteKeys)
     {
         int isoWeekday = localNow.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)localNow.DayOfWeek;
+        var dayStamp = localNow.ToString("yyyy-MM-dd");
+        var dayMarker = $"@{dayStamp} ";
+        firedMinuteKeys.RemoveWhere(k => !k.Contains(dayMarker, StringComparison.Ordinal));
         var minuteStamp = localNow.ToString("yyyy-MM-dd HH:mm");
         var matched = new List<ChargeScheduleRule>();
 

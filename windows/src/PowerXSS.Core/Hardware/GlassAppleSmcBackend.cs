@@ -18,11 +18,19 @@ public sealed class GlassAppleSmcBackend : ISmcBackend
     private const int ErrNotSupported = 50;
     private const int ErrInvalidParameter = 87;
 
+    private readonly object _handleLock = new();
     private SafeDeviceHandle _handle = new();
     private bool _v4ProbeDone;
     private readonly DriverCapabilities _caps = new();
 
-    public bool IsConnected => OperatingSystem.IsWindows() && !_handle.IsInvalid;
+    public bool IsConnected
+    {
+        get
+        {
+            if (!OperatingSystem.IsWindows()) return false;
+            lock (_handleLock) return !_handle.IsInvalid && !_handle.IsClosed;
+        }
+    }
     public DriverCapabilities Capabilities => _caps;
 
     public bool TryOpenOrRefresh()
@@ -367,23 +375,40 @@ public sealed class GlassAppleSmcBackend : ISmcBackend
     {
         output = new byte[GlassSmcWireCodec.DiagOutSize];
         lastError = 0;
-        if (_handle.IsInvalid)
+        lock (_handleLock)
         {
-            lastError = 6;
-            return false;
+            if (_handle.IsInvalid || _handle.IsClosed)
+            {
+                lastError = 6;
+                return false;
+            }
+            bool added = false;
+            try
+            {
+                _handle.DangerousAddRef(ref added);
+                bool ok = DeviceIoControl(
+                    _handle.DangerousGetHandle(),
+                    GlassSmcWireCodec.DiagIoctl,
+                    input,
+                    (uint)input.Length,
+                    output,
+                    (uint)output.Length,
+                    out _,
+                    IntPtr.Zero);
+                if (!ok)
+                    lastError = Marshal.GetLastWin32Error();
+                return ok;
+            }
+            catch (ObjectDisposedException)
+            {
+                lastError = 6;
+                return false;
+            }
+            finally
+            {
+                if (added) _handle.DangerousRelease();
+            }
         }
-        bool ok = DeviceIoControl(
-            _handle.DangerousGetHandle(),
-            GlassSmcWireCodec.DiagIoctl,
-            input,
-            (uint)input.Length,
-            output,
-            (uint)output.Length,
-            out _,
-            IntPtr.Zero);
-        if (!ok)
-            lastError = Marshal.GetLastWin32Error();
-        return ok;
     }
 
     private static string? FindInterfacePath()
@@ -401,9 +426,12 @@ public sealed class GlassAppleSmcBackend : ISmcBackend
 
     private void DisposeHandle()
     {
-        if (!_handle.IsInvalid)
-            _handle.Dispose();
-        _handle = new SafeDeviceHandle();
+        lock (_handleLock)
+        {
+            if (!_handle.IsInvalid)
+                _handle.Dispose();
+            _handle = new SafeDeviceHandle();
+        }
     }
 
     public void Dispose() => DisposeHandle();

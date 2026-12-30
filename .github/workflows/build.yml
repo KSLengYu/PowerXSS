@@ -65,7 +65,7 @@ jobs:
           cc -O2 -Wall -Wextra -Werror windows/driver-patch/powerxss_driver_core_test.c -o /tmp/driver_test
           /tmp/driver_test
 
-      - name: Publish PowerXSS-Windows-ARM64.exe
+      - name: Publish PowerXSS-Windows-ARM64.exe & PowerXSS-Windows-x64.exe
         run: |
           dotnet publish windows/src/PowerXSS.Windows/PowerXSS.Windows.csproj \
             -c Release \
@@ -79,10 +79,27 @@ jobs:
           file PowerXSS-Windows-ARM64.exe
           file PowerXSS-Windows-ARM64.exe | grep -qiE "Aarch64|ARM64"
 
+          dotnet publish windows/src/PowerXSS.Windows/PowerXSS.Windows.csproj \
+            -c Release \
+            -r win-x64 \
+            --self-contained true \
+            -p:PublishSingleFile=true \
+            -p:DebugType=none \
+            -p:DebugSymbols=false \
+            -o dist/win-x64
+          cp dist/win-x64/PowerXSS.exe PowerXSS-Windows-x64.exe
+          file PowerXSS-Windows-x64.exe
+          file PowerXSS-Windows-x64.exe | grep -qiE "x86-64"
+
       - uses: actions/upload-artifact@v4
         with:
           name: PowerXSS-Windows-ARM64
           path: PowerXSS-Windows-ARM64.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerXSS-Windows-x64
+          path: PowerXSS-Windows-x64.exe
 
   release:
     needs: [build-macos, build-windows]
@@ -99,7 +116,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd release-assets
-          sha256sum PowerXSS-macOS-arm64.dmg PowerXSS-macOS-x86_64.dmg PowerXSS-Windows-ARM64.exe > SHA256SUMS.txt
+          sha256sum PowerXSS-macOS-arm64.dmg PowerXSS-macOS-x86_64.dmg PowerXSS-Windows-ARM64.exe PowerXSS-Windows-x64.exe > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -112,7 +129,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping asset overwrite."
           else
-            gh release create "$TAG" PowerXSS-macOS-arm64.dmg PowerXSS-macOS-x86_64.dmg PowerXSS-Windows-ARM64.exe SHA256SUMS.txt \
+            gh release create "$TAG" PowerXSS-macOS-arm64.dmg PowerXSS-macOS-x86_64.dmg PowerXSS-Windows-ARM64.exe PowerXSS-Windows-x64.exe SHA256SUMS.txt \
               --title "PowerXSS $TAG" \
               --generate-notes \
               --latest

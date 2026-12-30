@@ -64,6 +64,48 @@ public sealed class ChargePolicyConfig
     public int ResumeThreshold => Math.Max(20, TargetLimit - Math.Max(2, SailingDropPercent));
 }
 
+public enum WindowsPlatformKind
+{
+    AppleSiliconSmc,
+    LenovoOem,
+    ThinkPadOem,
+    AsusOem,
+    DellOem,
+    AcerOem,
+    FrameworkOem,
+    GenericWindowsPc
+}
+
+public enum LenovoBatteryMode
+{
+    Normal = 0,
+    Conservation = 1,
+    RapidCharge = 2
+}
+
+public enum LenovoAlwaysOnUsbMode
+{
+    Off = 0,
+    OnWhenSleeping = 1,
+    OnAlways = 2
+}
+
+public enum LenovoSmartFanMode
+{
+    Quiet = 1,
+    Balanced = 2,
+    Performance = 3,
+    Extreme = 224,
+    Custom = 255
+}
+
+public enum AsusPerformanceMode
+{
+    Balanced = 0,
+    Turbo = 1,
+    Silent = 2
+}
+
 public enum ActivePowerKind
 {
     MonitoringOnly,
@@ -74,7 +116,10 @@ public enum ActivePowerKind
     ManualForceDischarge,
     HeatPaused,
     Calibrating,
-    DriverLimitedLimit
+    DriverLimitedLimit,
+    OemConservationMode,
+    OemRapidCharge,
+    OemChargeLimit
 }
 
 public sealed record ActivePowerAction(ActivePowerKind Kind, string ShortLabel);
@@ -101,12 +146,20 @@ public enum SmcDriverKind
     None,
     Win32BatteryOnly,
     GlassAppleSmcV3,
-    GlassAppleSmcV4
+    GlassAppleSmcV4,
+    LenovoEnergyDrv,
+    ThinkPadIbmPmDrv,
+    AsusAtkAcpi,
+    DellDcimBios,
+    AcerBatteryControl,
+    FrameworkCrosEc,
+    WindowsPcSensors
 }
 
 public sealed class DriverCapabilities
 {
     public SmcDriverKind Kind { get; set; } = SmcDriverKind.None;
+    public WindowsPlatformKind PlatformKind { get; set; } = WindowsPlatformKind.GenericWindowsPc;
     public bool SessionUp { get; set; }
     public bool ReadOnlyHandle { get; set; }
     public uint KeyCount { get; set; }
@@ -126,6 +179,22 @@ public sealed class DriverCapabilities
     public bool B0RmLittleEndian { get; set; }
     public int FanCount { get; set; }
 
+    public bool HasEmiRapl { get; set; }
+    public bool HasNvmlGpu { get; set; }
+    public bool HasAmdAdlGpu { get; set; }
+    public bool HasHWiNfo { get; set; }
+    public bool HasLhmWmi { get; set; }
+    public bool HasLenovoEnergyDrv { get; set; }
+    public bool HasLenovoSmartFan { get; set; }
+    public bool SupportsLenovoExtreme { get; set; }
+    public bool SupportsLenovoCustom { get; set; }
+    public bool HasThinkPadIbmPmDrv { get; set; }
+    public bool HasAsusAtkAcpi { get; set; }
+    public bool HasDellDcimBios { get; set; }
+    public bool HasAcerBatteryControl { get; set; }
+    public bool HasFrameworkCrosEc { get; set; }
+    public string TelemetrySourceLabel { get; set; } = "Win32 电池";
+
     public bool SupportsV4WriteIoCtl { get; set; }
     public bool SupportsFn7ChargeLimit { get; set; }
     public int? LastFn7AppliedPercent { get; set; }
@@ -139,6 +208,15 @@ public sealed class DriverCapabilities
             : (SupportsFn7ChargeLimit
                 ? "AppleSmcGpio 0.7.9.0 (遥测 + FN7 限充)"
                 : "AppleSmcGpio 0.7.9.0 (只读遥测 · 缺 CHTE 写补丁)"),
+        SmcDriverKind.LenovoEnergyDrv => HasLenovoSmartFan
+            ? "联想 EnergyDrv + GameZone WMI"
+            : "联想 EnergyDrv (养护/快充)",
+        SmcDriverKind.ThinkPadIbmPmDrv => "ThinkPad IBMPmDrv (双阈值限充)",
+        SmcDriverKind.AsusAtkAcpi => "华硕 ATKACPI (硬件限充/性能模式)",
+        SmcDriverKind.DellDcimBios => "Dell DCIM_BIOSService (BIOS 限充)",
+        SmcDriverKind.AcerBatteryControl => "Acer BatteryControl (80% 养护)",
+        SmcDriverKind.FrameworkCrosEc => "Framework CrosEC (硬件限充)",
+        SmcDriverKind.WindowsPcSensors => $"Windows PC 多源遥测 ({TelemetrySourceLabel})",
         SmcDriverKind.Win32BatteryOnly => "Win32 原生电池接口 (回退模式)",
         _ => "未检测到电池或 SMC 驱动"
     };

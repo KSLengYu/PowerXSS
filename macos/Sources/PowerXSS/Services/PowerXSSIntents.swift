@@ -69,7 +69,7 @@ public struct GetPowerXSSStatusIntent: AppIntent {
     @MainActor
     public func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let coord = ChargeCoordinator.shared
-        coord.refreshNow(fullTelemetry: true)
+        await coord.refreshNowAsync(fullTelemetry: true)
         let s = coord.snapshot
         let summary = String(
             format: "电量 %d%% (硬件 %.1f%%) · 状态：%@ · 输入 %.1fW · 系统 %.1fW (芯片 %.1fW / 屏幕 %.1fW) · 温度 %.1f°C",

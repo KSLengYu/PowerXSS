@@ -8,13 +8,17 @@ public struct HelperStatusSnapshot: Equatable, Sendable {
     public var chargeCap: String = "unknown"
     public var adapterCap: String = "unknown"
     public var ledCap: String = "unknown"
+    public var chargeKey: String = ""
+    public var adapterKey: String = ""
     public var chargeInhibited: Bool = false
     public var adapterInhibited: Bool = false
     public var activeLED: Int = 0
     public var lastOverrideReason: Int = 0
 
+    public static let expectedVersion = "v3"
+
     public var needsUpgrade: Bool {
-        isInstalledAndRunning && (version != "v2" || chargeCap == "error" || adapterCap == "error" || usingLegacyPowerVeinHelper)
+        isInstalledAndRunning && (version != Self.expectedVersion || chargeCap == "error" || adapterCap == "error" || usingLegacyPowerVeinHelper)
     }
 
     public init() {}
@@ -137,6 +141,8 @@ public final class HelperClient: @unchecked Sendable {
             case "chgCap": snap.chargeCap = v
             case "adpCap": snap.adapterCap = v
             case "ledCap": snap.ledCap = v
+            case "chgKey": snap.chargeKey = v
+            case "adpKey": snap.adapterKey = v
             case "chg": snap.chargeInhibited = (v == "1")
             case "adp": snap.adapterInhibited = (v == "1")
             case "led": snap.activeLED = Int(v) ?? 0
@@ -151,29 +157,35 @@ public final class HelperClient: @unchecked Sendable {
         inhibitCharge: Bool,
         inhibitAdapter: Bool,
         magSafeLED: Int,
-        allowSleepDischarge: Bool
+        allowSleepDischarge: Bool,
+        targetLimit: Int = 100
     ) -> HelperStatusSnapshot? {
+        let clampedLimit = max(20, min(100, targetLimit))
         let cmd = String(
-            format: "APPLY chg=%d adp=%d led=%d sleep_adp=%d",
+            format: "APPLY chg=%d adp=%d led=%d sleep_adp=%d limit=%d",
             inhibitCharge ? 1 : 0,
             inhibitAdapter ? 1 : 0,
             magSafeLED,
-            allowSleepDischarge ? 1 : 0
+            allowSleepDischarge ? 1 : 0,
+            clampedLimit
         )
         guard let result = sendCommand(cmd), result.reply.hasPrefix("OK ") else { return nil }
         let resp = result.reply
         var snap = HelperStatusSnapshot()
         snap.isInstalledAndRunning = true
         snap.usingLegacyPowerVeinHelper = result.isLegacy
-        snap.version = "v2"
+        snap.version = ""
         for token in resp.split(separator: " ") {
             let parts = token.split(separator: "=", maxSplits: 1)
             guard parts.count == 2 else { continue }
             let k = String(parts[0]), v = String(parts[1])
             switch k {
+            case "ver": snap.version = v
             case "chgCap": snap.chargeCap = v
             case "adpCap": snap.adapterCap = v
             case "ledCap": snap.ledCap = v
+            case "chgKey": snap.chargeKey = v
+            case "adpKey": snap.adapterKey = v
             case "chg": snap.chargeInhibited = (v == "1")
             case "adp": snap.adapterInhibited = (v == "1")
             case "led": snap.activeLED = Int(v) ?? 0

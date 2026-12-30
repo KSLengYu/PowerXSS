@@ -53,15 +53,23 @@ public sealed class SettingsTabView : UserControl
             var c = _coordinator.Capabilities;
             _driverDot.Background = c.Kind switch
             {
-                SmcDriverKind.GlassAppleSmcV4 => new SolidColorBrush(Color.FromRgb(34, 197, 94)),
+                SmcDriverKind.GlassAppleSmcV4 or SmcDriverKind.LenovoEnergyDrv or SmcDriverKind.ThinkPadIbmPmDrv or SmcDriverKind.AsusAtkAcpi or SmcDriverKind.DellDcimBios or SmcDriverKind.AcerBatteryControl or SmcDriverKind.FrameworkCrosEc => new SolidColorBrush(Color.FromRgb(34, 197, 94)),
                 SmcDriverKind.GlassAppleSmcV3 => new SolidColorBrush(Color.FromRgb(245, 158, 11)),
-                SmcDriverKind.Win32BatteryOnly => new SolidColorBrush(Color.FromRgb(59, 130, 246)),
+                SmcDriverKind.Win32BatteryOnly or SmcDriverKind.WindowsPcSensors => new SolidColorBrush(Color.FromRgb(59, 130, 246)),
                 _ => new SolidColorBrush(Color.FromRgb(148, 163, 184))
             };
             _driverTitle.Text = c.SummaryLabel;
             static string Mark(bool ok) => ok ? "ok" : "--";
-            _regLine1.Text = $"CHTE:{Mark(c.HasChTe)}  CHIE:{Mark(c.HasChIe)}  ACLC:{Mark(c.HasAcLc)}  CHWA:{Mark(c.HasChWa)}  CHLS:{Mark(c.HasChLs)}";
-            _regLine2.Text = $"PSTR:{Mark(c.HasPstr)}  PDTR:{Mark(c.HasPdtr)}  PHPC:{Mark(c.HasPhpc)}  PDBR:{Mark(c.HasPdbr)}  KEYS:{c.KeyCount}";
+            if (c.PlatformKind == WindowsPlatformKind.AppleSiliconSmc)
+            {
+                _regLine1.Text = $"CHTE:{Mark(c.HasChTe)}  CHIE:{Mark(c.HasChIe)}  ACLC:{Mark(c.HasAcLc)}  CHWA:{Mark(c.HasChWa)}  CHLS:{Mark(c.HasChLs)}";
+                _regLine2.Text = $"PSTR:{Mark(c.HasPstr)}  PDTR:{Mark(c.HasPdtr)}  PHPC:{Mark(c.HasPhpc)}  PDBR:{Mark(c.HasPdbr)}  KEYS:{c.KeyCount}";
+            }
+            else
+            {
+                _regLine1.Text = $"LEN:{Mark(c.HasLenovoEnergyDrv)}  TP:{Mark(c.HasThinkPadIbmPmDrv)}  ASUS:{Mark(c.HasAsusAtkAcpi)}  DELL:{Mark(c.HasDellDcimBios)}  ACER:{Mark(c.HasAcerBatteryControl)}  FW:{Mark(c.HasFrameworkCrosEc)}";
+                _regLine2.Text = $"EMI:{Mark(c.HasEmiRapl)}  NVML:{Mark(c.HasNvmlGpu)}  ADL:{Mark(c.HasAmdAdlGpu)}  HWiNFO:{Mark(c.HasHWiNfo)}  LHM:{Mark(c.HasLhmWmi)}";
+            }
             _noteText.Text = c.StatusNote;
         }
         finally { _suppress = false; }

@@ -18,7 +18,7 @@
      UINT32 Version;  /* APPLE_SMCGPIO_DIAG_VERSION (2 accepted for v2 fns) */
 --- a/Glass/drivers/AppleSmcGpio/AppleSmcGpioCore.h
 +++ b/Glass/drivers/AppleSmcGpio/AppleSmcGpioCore.h
-@@ -274,6 +274,37 @@
+@@ -274,6 +274,39 @@
                                  bool chls_present, uint8_t chls_size,
                                  struct ntasi_smc_charge_plan *out);
  
@@ -36,12 +36,14 @@
 +    enum ntasi_smc_power_inhibit_kind kind;
 +    uint8_t value[4];
 +    uint8_t write_size;
++    bool write_ch0c;
 +    uint32_t applied_value;
 +};
 +
 +int ntasi_smc_plan_charge_inhibit(uint32_t inhibit,
 +                                  bool chte_present, uint8_t chte_size,
 +                                  bool ch0b_present, uint8_t ch0b_size,
++                                  bool ch0c_present, uint8_t ch0c_size,
 +                                  struct ntasi_smc_key_write_plan *out);
 +
 +int ntasi_smc_plan_adapter_inhibit(uint32_t inhibit,
@@ -58,7 +60,7 @@
   * Calibrated for active-cooled Apple Silicon MacBook Pros (especially dual-fan
 --- a/Glass/drivers/AppleSmcGpio/AppleSmcGpioCore.c
 +++ b/Glass/drivers/AppleSmcGpio/AppleSmcGpioCore.c
-@@ -235,9 +235,94 @@
+@@ -235,9 +235,99 @@
          return NTASI_SMC_CHARGE_OK;
      }
  
@@ -68,6 +70,7 @@
 +int ntasi_smc_plan_charge_inhibit(uint32_t inhibit,
 +                                  bool chte_present, uint8_t chte_size,
 +                                  bool ch0b_present, uint8_t ch0b_size,
++                                  bool ch0c_present, uint8_t ch0c_size,
 +                                  struct ntasi_smc_key_write_plan *out)
 +{
 +    if (out == NULL || inhibit > 1u)
@@ -75,6 +78,7 @@
 +    out->kind = NTASI_SMC_INHIBIT_NONE;
 +    out->value[0] = out->value[1] = out->value[2] = out->value[3] = 0u;
 +    out->write_size = 0u;
++    out->write_ch0c = false;
 +    out->applied_value = 0u;
 +    if (chte_present) {
 +        if (chte_size != 4u)
@@ -85,12 +89,13 @@
 +        out->applied_value = inhibit;
 +        return NTASI_SMC_CHARGE_OK;
 +    }
-+    if (ch0b_present) {
-+        if (ch0b_size != 1u)
++    if (ch0b_present && ch0c_present) {
++        if (ch0b_size != 1u || ch0c_size != 1u)
 +            return NTASI_SMC_CHARGE_ERR_WIDTH;
 +        out->kind = NTASI_SMC_INHIBIT_CH0B;
 +        out->value[0] = inhibit ? 0x02u : 0x00u;
 +        out->write_size = 1u;
++        out->write_ch0c = true;
 +        out->applied_value = inhibit;
 +        return NTASI_SMC_CHARGE_OK;
 +    }
@@ -107,6 +112,7 @@
 +    out->kind = NTASI_SMC_INHIBIT_NONE;
 +    out->value[0] = out->value[1] = out->value[2] = out->value[3] = 0u;
 +    out->write_size = 0u;
++    out->write_ch0c = false;
 +    out->applied_value = 0u;
 +    if (chie_present) {
 +        if (chie_size != 1u)
@@ -138,6 +144,7 @@
 +    out->kind = NTASI_SMC_INHIBIT_NONE;
 +    out->value[0] = out->value[1] = out->value[2] = out->value[3] = 0u;
 +    out->write_size = 0u;
++    out->write_ch0c = false;
 +    out->applied_value = 0u;
 +    if (!aclc_present)
 +        return NTASI_SMC_CHARGE_ERR_UNSUPPORTED;
@@ -155,7 +162,7 @@
      /* Reject negative values (sign bit) as well as +Inf and NaN. */
 --- a/Glass/drivers/AppleSmcGpio/AppleSmcGpio.c
 +++ b/Glass/drivers/AppleSmcGpio/AppleSmcGpio.c
-@@ -2282,13 +2282,131 @@
+@@ -2282,13 +2282,142 @@
          }
          Context->MtpResetLastLevel = in.Key[0];
          AppleSmcGpioPublishPinDiag(Context);
@@ -167,8 +174,9 @@
 +        struct ntasi_smc_key_write_plan plan;
 +        uint32_t chteKey = ntasi_smc_key_encode("CHTE");
 +        uint32_t ch0bKey = ntasi_smc_key_encode("CH0B");
-+        BOOLEAN chtePresent = FALSE, ch0bPresent = FALSE;
-+        UCHAR chteSize = 0, ch0bSize = 0;
++        uint32_t ch0cKey = ntasi_smc_key_encode("CH0C");
++        BOOLEAN chtePresent = FALSE, ch0bPresent = FALSE, ch0cPresent = FALSE;
++        UCHAR chteSize = 0, ch0bSize = 0, ch0cSize = 0;
 +        int planRc;
 +
 +        if (in.Version < 3u)
@@ -186,8 +194,13 @@
 +        if (NT_SUCCESS(status)) { ch0bPresent = TRUE; ch0bSize = info.size; }
 +        else if (status != STATUS_UNSUCCESSFUL)
 +            return AppleSmcGpioDiagResult(Context, status, FALSE);
++        status = AppleSmcHwGetKeyInfo(&Context->Hw, ch0cKey, &info);
++        if (NT_SUCCESS(status)) { ch0cPresent = TRUE; ch0cSize = info.size; }
++        else if (status != STATUS_UNSUCCESSFUL)
++            return AppleSmcGpioDiagResult(Context, status, FALSE);
 +        planRc = ntasi_smc_plan_charge_inhibit(in.Size, chtePresent != FALSE, chteSize,
-+                                               ch0bPresent != FALSE, ch0bSize, &plan);
++                                               ch0bPresent != FALSE, ch0bSize,
++                                               ch0cPresent != FALSE, ch0cSize, &plan);
 +        if (planRc == NTASI_SMC_CHARGE_ERR_UNSUPPORTED)
 +            return AppleSmcGpioDiagResult(Context, STATUS_NOT_SUPPORTED, FALSE);
 +        if (planRc == NTASI_SMC_CHARGE_ERR_WIDTH)
@@ -199,6 +212,11 @@
 +                                      plan.value, plan.write_size);
 +        if (!NT_SUCCESS(status))
 +            return AppleSmcGpioDiagResult(Context, status, FALSE);
++        if (plan.write_ch0c) {
++            status = AppleSmcHwWriteSmall(&Context->Hw, ch0cKey, plan.value, plan.write_size);
++            if (!NT_SUCCESS(status))
++                return AppleSmcGpioDiagResult(Context, status, FALSE);
++        }
 +        out.Size = 4u;
 +        RtlCopyMemory(out.Data, &plan.applied_value, sizeof(uint32_t));
 +        break;

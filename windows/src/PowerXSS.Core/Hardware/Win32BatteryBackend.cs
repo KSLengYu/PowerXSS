@@ -30,10 +30,55 @@ public sealed class Win32BatteryBackend : ISmcBackend
         StatusNote = "使用 Windows 原生电池接口（只读，不含分流与硬件限充）"
     };
 
+    public const int BatteryWaitStatusBytes = 20;
+
+    private readonly object _handleLock = new();
     private SafeDeviceHandle _handle = new();
 
-    public bool IsConnected => OperatingSystem.IsWindows() && !_handle.IsInvalid;
+    public bool IsConnected
+    {
+        get
+        {
+            if (!OperatingSystem.IsWindows()) return false;
+            lock (_handleLock) return !_handle.IsInvalid && !_handle.IsClosed;
+        }
+    }
     public DriverCapabilities Capabilities => _caps;
+
+    public static (int Designed, int Full, int Cycles) ParseBatteryInformation(ReadOnlySpan<byte> infoOut)
+    {
+        if (infoOut.Length < 36)
+            return (0, 0, 0);
+        int designed = BinaryPrimitives.ReadInt32LittleEndian(infoOut.Slice(12, 4));
+        int full = BinaryPrimitives.ReadInt32LittleEndian(infoOut.Slice(16, 4));
+        int cycles = BinaryPrimitives.ReadInt32LittleEndian(infoOut.Slice(32, 4));
+        return (designed, full, cycles);
+    }
+
+    private bool CallIoctl(uint code, byte[] input, byte[] output, out uint returned)
+    {
+        returned = 0;
+        lock (_handleLock)
+        {
+            if (_handle.IsInvalid || _handle.IsClosed)
+                return false;
+            bool added = false;
+            try
+            {
+                _handle.DangerousAddRef(ref added);
+                return DeviceIoControl(_handle.DangerousGetHandle(), code,
+                    input, (uint)input.Length, output, (uint)output.Length, out returned, IntPtr.Zero);
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+            finally
+            {
+                if (added) _handle.DangerousRelease();
+            }
+        }
+    }
 
     public bool TryOpenOrRefresh()
     {
@@ -52,13 +97,17 @@ public sealed class Win32BatteryBackend : ISmcBackend
             return false;
         }
 
-        _handle = CreateFileW(path, GenericReadWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0u, IntPtr.Zero);
-        if (_handle.IsInvalid)
-            _handle = CreateFileW(path, 0x80000000u, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0u, IntPtr.Zero);
+        var opened = CreateFileW(path, GenericReadWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0u, IntPtr.Zero);
+        if (opened.IsInvalid)
+            opened = CreateFileW(path, 0x80000000u, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0u, IntPtr.Zero);
 
-        _caps.SessionUp = !_handle.IsInvalid;
-        _caps.Kind = SmcDriverKind.Win32BatteryOnly;
-        return !_handle.IsInvalid;
+        lock (_handleLock)
+        {
+            _handle = opened;
+            _caps.SessionUp = !_handle.IsInvalid;
+            _caps.Kind = SmcDriverKind.Win32BatteryOnly;
+            return !_handle.IsInvalid;
+        }
     }
 
     public PowerSnapshot? ReadSnapshot()
@@ -66,7 +115,11 @@ public sealed class Win32BatteryBackend : ISmcBackend
         if (!OperatingSystem.IsWindows())
             return null;
 
-        var snap = new PowerSnapshot { Timestamp = DateTimeOffset.UtcNow };
+        var snap = new PowerSnapshot
+        {
+            Timestamp = DateTimeOffset.UtcNow,
+            PlatformKind = WindowsPlatformKind.GenericWindowsPc
+        };
         if (GetSystemPowerStatus(out var sps))
         {
             if (sps.BatteryLifePercent <= 100)
@@ -82,8 +135,7 @@ public sealed class Win32BatteryBackend : ISmcBackend
 
         uint waitTimeout = 0;
         var tagBuf = new byte[4];
-        if (!DeviceIoControl(_handle.DangerousGetHandle(), IoctlBatteryQueryTag,
-                BitConverter.GetBytes(waitTimeout), 4, tagBuf, 4, out _, IntPtr.Zero))
+        if (!CallIoctl(IoctlBatteryQueryTag, BitConverter.GetBytes(waitTimeout), tagBuf, out _))
             return snap;
 
         uint tag = BinaryPrimitives.ReadUInt32LittleEndian(tagBuf);
@@ -94,12 +146,9 @@ public sealed class Win32BatteryBackend : ISmcBackend
         BinaryPrimitives.WriteUInt32LittleEndian(qInfo.AsSpan(0, 4), tag);
         BinaryPrimitives.WriteUInt32LittleEndian(qInfo.AsSpan(4, 4), BatteryInformationLevel);
         var infoOut = new byte[48];
-        if (DeviceIoControl(_handle.DangerousGetHandle(), IoctlBatteryQueryInformation,
-                qInfo, (uint)qInfo.Length, infoOut, (uint)infoOut.Length, out _, IntPtr.Zero))
+        if (CallIoctl(IoctlBatteryQueryInformation, qInfo, infoOut, out _))
         {
-            int designed = BinaryPrimitives.ReadInt32LittleEndian(infoOut.AsSpan(16, 4));
-            int full = BinaryPrimitives.ReadInt32LittleEndian(infoOut.AsSpan(20, 4));
-            int cycles = BinaryPrimitives.ReadInt32LittleEndian(infoOut.AsSpan(36, 4));
+            var (designed, full, cycles) = ParseBatteryInformation(infoOut);
             if (designed > 0) snap.DesignCapacityMah = designed;
             if (full > 0) snap.RawMaxMah = full;
             if (cycles >= 0) snap.CycleCount = cycles;
@@ -107,19 +156,17 @@ public sealed class Win32BatteryBackend : ISmcBackend
 
         BinaryPrimitives.WriteUInt32LittleEndian(qInfo.AsSpan(4, 4), BatteryTemperatureLevel);
         var tempOut = new byte[4];
-        if (DeviceIoControl(_handle.DangerousGetHandle(), IoctlBatteryQueryInformation,
-                qInfo, (uint)qInfo.Length, tempOut, 4, out _, IntPtr.Zero))
+        if (CallIoctl(IoctlBatteryQueryInformation, qInfo, tempOut, out _))
         {
             uint dk = BinaryPrimitives.ReadUInt32LittleEndian(tempOut);
             if (dk > 2000 && dk < 4000)
                 snap.BatteryTempC = (dk - 2732) / 10.0;
         }
 
-        var waitStatus = new byte[16];
+        var waitStatus = new byte[BatteryWaitStatusBytes];
         BinaryPrimitives.WriteUInt32LittleEndian(waitStatus.AsSpan(0, 4), tag);
         var statusOut = new byte[16];
-        if (DeviceIoControl(_handle.DangerousGetHandle(), IoctlBatteryQueryStatus,
-                waitStatus, (uint)waitStatus.Length, statusOut, (uint)statusOut.Length, out _, IntPtr.Zero))
+        if (CallIoctl(IoctlBatteryQueryStatus, waitStatus, statusOut, out _))
         {
             uint powerState = BinaryPrimitives.ReadUInt32LittleEndian(statusOut.AsSpan(0, 4));
             uint capacity = BinaryPrimitives.ReadUInt32LittleEndian(statusOut.AsSpan(4, 4));
@@ -149,7 +196,7 @@ public sealed class Win32BatteryBackend : ISmcBackend
             if (!snap.PhysicalCableAttached && snap.BatteryNetW < 0)
                 snap.SystemLoadW = Math.Max(0.2, -snap.BatteryNetW);
             else if (snap.PhysicalCableAttached)
-                snap.AdapterInputW = Math.Max(0, snap.BatteryNetW);
+                snap.AdapterInputW = 0;
         }
 
         if (snap.BatteryVoltageV > 5.0 && snap.DesignCapacityMah > 20000)
@@ -182,8 +229,11 @@ public sealed class Win32BatteryBackend : ISmcBackend
 
     private void DisposeHandle()
     {
-        if (!_handle.IsInvalid) _handle.Dispose();
-        _handle = new SafeDeviceHandle();
+        lock (_handleLock)
+        {
+            if (!_handle.IsInvalid) _handle.Dispose();
+            _handle = new SafeDeviceHandle();
+        }
     }
 
     public void Dispose() => DisposeHandle();

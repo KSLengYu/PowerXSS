@@ -6,19 +6,23 @@
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
+#include <grp.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/ucred.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #define PV_SOCK_PATH "/var/run/com.powerxss.helper.sock"
+#define PV_HELPER_VERSION "v3"
 
 typedef struct { uint8_t major, minor, build, reserved; uint16_t release; } pv_vers_t;
 typedef struct { uint16_t version, length; uint32_t cpu, gpu, mem; } pv_plimit_t;
@@ -43,19 +47,36 @@ _Static_assert(
 );
 
 static io_connect_t g_smc = 0;
-static PVDesiredState g_desired = {0, 0, 0, 0};
-static PVDesiredState g_applied = {0, 0, 0, 0};
+static PVDesiredState g_desired = {0, 0, 0, 0, 100};
+static PVDesiredState g_applied = {0, 0, 0, 0, 100};
 static int g_sleeping = 0;
 
 static PVChannelStatus g_chgStatus = PV_CHAN_MISSING;
-static int g_chgLegacyPair = 0; // 0 = CHTE, 1 = CH0B+CH0C
+static int g_chgLegacyPair = 0; // 0 = CHTE, 1 = CH0B+CH0C, 2 = BCLM
 static PVChannelStatus g_adpStatus = PV_CHAN_MISSING;
-static int g_adpLegacy = 0;     // 0 = CHIE, 1 = CH0I
+static int g_adpLegacy = 0;     // 0 = CHIE, 1 = CH0I, 2 = CH0J
 static PVChannelStatus g_ledStatus = PV_CHAN_MISSING;
+
+static const char *pv_chg_key_str(void) {
+    if (g_chgStatus != PV_CHAN_OK) return "none";
+    if (g_chgLegacyPair == 0) return "CHTE";
+    if (g_chgLegacyPair == 1) return "CH0B";
+    return "BCLM";
+}
+
+static const char *pv_adp_key_str(void) {
+    if (g_adpStatus != PV_CHAN_OK) return "none";
+    if (g_adpLegacy == 0) return "CHIE";
+    if (g_adpLegacy == 1) return "CH0I";
+    return "CH0J";
+}
 
 static io_connect_t g_powerRoot = 0;
 static IONotificationPortRef g_notifyPort = NULL;
 static io_object_t g_notifier = 0;
+static dispatch_queue_t g_hwQueue = NULL;
+static _Atomic int g_activeClients = 0;
+#define PV_MAX_CONCURRENT_CLIENTS 8
 
 static uint32_t pv_fourcc(const char *s) {
     return ((uint32_t)(uint8_t)s[0] << 24) | ((uint32_t)(uint8_t)s[1] << 16)
@@ -86,6 +107,10 @@ static int pv_smc_raw(const char *key, uint8_t cmd, uint32_t size, const uint8_t
     kern_return_t kr = IOConnectCallStructMethod(g_smc, 2, &in, sizeof(in), out, &outSz);
     if (kr != KERN_SUCCESS) {
         if ((kr & 0x3fff) == 0x2c1) return 0x2c1; // kIOReturnNotPrivileged
+        if (kr == MACH_SEND_INVALID_DEST || kr == kIOReturnNotOpen || kr == kIOReturnNotAttached) {
+            IOServiceClose(g_smc);
+            g_smc = 0;
+        }
         return -1;
     }
     return (int)out->result;
@@ -109,6 +134,12 @@ static void pv_probe_capabilities(void) {
         if (b == PV_CHAN_OK && c == PV_CHAN_OK) {
             g_chgStatus = PV_CHAN_OK;
             g_chgLegacyPair = 1;
+        } else {
+            PVChannelStatus bclm = pv_probe_key("BCLM", 1);
+            if (bclm == PV_CHAN_OK) {
+                g_chgStatus = PV_CHAN_OK;
+                g_chgLegacyPair = 2;
+            }
         }
     }
 
@@ -119,6 +150,12 @@ static void pv_probe_capabilities(void) {
         if (i == PV_CHAN_OK) {
             g_adpStatus = PV_CHAN_OK;
             g_adpLegacy = 1;
+        } else {
+            PVChannelStatus j = pv_probe_key("CH0J", 1);
+            if (j == PV_CHAN_OK) {
+                g_adpStatus = PV_CHAN_OK;
+                g_adpLegacy = 2;
+            }
         }
     }
 
@@ -156,7 +193,27 @@ static void pv_read_hw_context(PVHardwareContext *ctx) {
             CFRelease(v);
         }
         if ((v = IORegistryEntryCreateCFProperty(bat, CFSTR("AdapterDetails"), kCFAllocatorDefault, 0))) {
-            if (CFGetTypeID(v) == CFDictionaryGetTypeID() && CFDictionaryGetCount(v) > 0) {
+            if (CFGetTypeID(v) == CFDictionaryGetTypeID()) {
+                CFDictionaryRef adp = (CFDictionaryRef)v;
+                int watts = 0, fam = 0, volt = 0;
+                CFTypeRef fv;
+                if ((fv = CFDictionaryGetValue(adp, CFSTR("Watts"))) && CFGetTypeID(fv) == CFNumberGetTypeID()) {
+                    CFNumberGetValue((CFNumberRef)fv, kCFNumberIntType, &watts);
+                }
+                if ((fv = CFDictionaryGetValue(adp, CFSTR("FamilyCode"))) && CFGetTypeID(fv) == CFNumberGetTypeID()) {
+                    CFNumberGetValue((CFNumberRef)fv, kCFNumberIntType, &fam);
+                }
+                if ((fv = CFDictionaryGetValue(adp, CFSTR("AdapterVoltage"))) && CFGetTypeID(fv) == CFNumberGetTypeID()) {
+                    CFNumberGetValue((CFNumberRef)fv, kCFNumberIntType, &volt);
+                }
+                if (watts > 0 || fam != 0 || volt > 0) {
+                    ctx->cableAttached = 1;
+                }
+            }
+            CFRelease(v);
+        }
+        if (!ctx->cableAttached && (v = IORegistryEntryCreateCFProperty(bat, CFSTR("ExternalConnected"), kCFAllocatorDefault, 0))) {
+            if (CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)v)) {
                 ctx->cableAttached = 1;
             }
             CFRelease(v);
@@ -176,36 +233,45 @@ static int pv_apply_hardware(PVDesiredState target, PVSafetyOverrideReason *outR
 
     int err = 0;
 
-    // 1. Adapter disconnect (CHIE / CH0I)
+    // 1. Adapter disconnect (CHIE / CH0I / CH0J)
     if (g_adpStatus == PV_CHAN_OK) {
-        if (!g_adpLegacy) {
+        if (g_adpLegacy == 0) {
             uint8_t b = dec.effective.inhibitAdapter ? 0x08 : 0x00;
             int rc = pv_write_key_safe("CHIE", 1, &b);
             if (rc == 0x86 || rc == 0x2c1) g_adpStatus = PV_CHAN_GATED;
             if (rc != 0) err = rc;
             else g_applied.inhibitAdapter = dec.effective.inhibitAdapter;
         } else {
+            const char *key = (g_adpLegacy == 1) ? "CH0I" : "CH0J";
             uint8_t b = dec.effective.inhibitAdapter ? 0x01 : 0x00;
-            int rc = pv_write_key_safe("CH0I", 1, &b);
+            int rc = pv_write_key_safe(key, 1, &b);
             if (rc != 0) err = rc;
             else g_applied.inhibitAdapter = dec.effective.inhibitAdapter;
         }
     }
 
-    // 2. Charge inhibit (CHTE / CH0B+CH0C)
+    // 2. Charge inhibit (CHTE / CH0B+CH0C / BCLM)
     if (g_chgStatus == PV_CHAN_OK) {
-        if (!g_chgLegacyPair) {
+        if (g_chgLegacyPair == 0) {
             uint8_t b[4] = { dec.effective.inhibitCharge ? 0x01 : 0x00, 0x00, 0x00, 0x00 };
             int rc = pv_write_key_safe("CHTE", 4, b);
             if (rc == 0x86 || rc == 0x2c1) g_chgStatus = PV_CHAN_GATED;
             if (rc != 0) err = rc;
             else g_applied.inhibitCharge = dec.effective.inhibitCharge;
-        } else {
+        } else if (g_chgLegacyPair == 1) {
             uint8_t b = dec.effective.inhibitCharge ? 0x02 : 0x00;
             int r1 = pv_write_key_safe("CH0B", 1, &b);
             int r2 = pv_write_key_safe("CH0C", 1, &b);
             if (r1 != 0 || r2 != 0) err = (r1 != 0) ? r1 : r2;
             else g_applied.inhibitCharge = dec.effective.inhibitCharge;
+        } else {
+            uint8_t lim = dec.effective.inhibitCharge ? (uint8_t)dec.effective.bclmLimit : 100;
+            int rc = pv_write_key_safe("BCLM", 1, &lim);
+            if (rc != 0) err = rc;
+            else {
+                g_applied.inhibitCharge = dec.effective.inhibitCharge;
+                g_applied.bclmLimit = (int)lim;
+            }
         }
     }
 
@@ -226,19 +292,24 @@ static void pv_reset_all(void) {
     g_desired.inhibitAdapter = 0;
     g_desired.magSafeLED = 0;
     g_desired.allowSleepDischarge = 0;
+    g_desired.bclmLimit = 100;
 
     if (g_adpStatus == PV_CHAN_OK) {
         uint8_t z = 0x00;
-        pv_write_key_safe(g_adpLegacy ? "CH0I" : "CHIE", 1, &z);
+        const char *adpKey = (g_adpLegacy == 0) ? "CHIE" : ((g_adpLegacy == 1) ? "CH0I" : "CH0J");
+        pv_write_key_safe(adpKey, 1, &z);
     }
     if (g_chgStatus == PV_CHAN_OK) {
-        if (!g_chgLegacyPair) {
+        if (g_chgLegacyPair == 0) {
             uint8_t z4[4] = {0, 0, 0, 0};
             pv_write_key_safe("CHTE", 4, z4);
-        } else {
+        } else if (g_chgLegacyPair == 1) {
             uint8_t z = 0x00;
             pv_write_key_safe("CH0B", 1, &z);
             pv_write_key_safe("CH0C", 1, &z);
+        } else {
+            uint8_t full = 100;
+            pv_write_key_safe("BCLM", 1, &full);
         }
     }
     if (g_ledStatus == PV_CHAN_OK) {
@@ -246,6 +317,7 @@ static void pv_reset_all(void) {
         pv_write_key_safe("ACLC", 1, &z);
     }
     memset(&g_applied, 0, sizeof(g_applied));
+    g_applied.bclmLimit = 100;
 }
 
 static int pv_run_pmset(const char *flag, const char *val) {
@@ -300,6 +372,11 @@ static void pv_power_callback(void *refcon, io_service_t service, natural_t msgT
     }
 }
 
+static int pv_uid_authorized(uid_t peerUid, uid_t consoleUid) {
+    if (peerUid == 0) return 1;
+    return (consoleUid >= 501 && peerUid == consoleUid);
+}
+
 static int pv_peer_authorized(int clientFd) {
     struct xucred cred;
     socklen_t len = sizeof(cred);
@@ -307,14 +384,22 @@ static int pv_peer_authorized(int clientFd) {
         return 0;
     }
     if (cred.cr_version != XUCRED_VERSION) return 0;
-    // Allow root (0) or standard interactive console user (uid >= 501)
-    return (cred.cr_uid == 0 || cred.cr_uid >= 501);
+    struct stat cst;
+    uid_t consoleUid = 0;
+    if (stat("/dev/console", &cst) == 0) {
+        consoleUid = cst.st_uid;
+    }
+    return pv_uid_authorized(cred.cr_uid, consoleUid);
 }
 
 static void pv_handle_client(int clientFd) {
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 500000 };
+    setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(clientFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
     if (!pv_peer_authorized(clientFd)) {
         const char *msg = "ERR 403 unauthorized\n";
-        write(clientFd, msg, strlen(msg));
+        (void)write(clientFd, msg, strlen(msg));
         close(clientFd);
         return;
     }
@@ -328,55 +413,67 @@ static void pv_handle_client(int clientFd) {
     buf[strcspn(buf, "\r\n")] = 0;
 
     char reply[256] = {0};
-    if (strcmp(buf, "PING") == 0) {
-        snprintf(reply, sizeof(reply),
-            "OK v2 chgCap=%s adpCap=%s ledCap=%s chg=%d adp=%d led=%d\n",
-            pv_channel_status_str(g_chgStatus),
-            pv_channel_status_str(g_adpStatus),
-            pv_channel_status_str(g_ledStatus),
-            g_applied.inhibitCharge,
-            g_applied.inhibitAdapter,
-            g_applied.magSafeLED);
-    } else if (strcmp(buf, "RESET") == 0) {
-        pv_reset_all();
-        snprintf(reply, sizeof(reply), "OK reset chg=0 adp=0 led=0\n");
-    } else if (strncmp(buf, "APPLY ", 6) == 0) {
-        int chg = 0, adp = 0, led = 0, sleepAdp = 0;
-        if (sscanf(buf + 6, "chg=%d adp=%d led=%d sleep_adp=%d", &chg, &adp, &led, &sleepAdp) >= 3) {
-            g_desired.inhibitCharge = chg ? 1 : 0;
-            g_desired.inhibitAdapter = adp ? 1 : 0;
-            g_desired.magSafeLED = led;
-            g_desired.allowSleepDischarge = sleepAdp ? 1 : 0;
-            PVSafetyOverrideReason reason = PV_OVERRIDE_NONE;
-            int rc = pv_apply_hardware(g_desired, &reason);
-            snprintf(reply, sizeof(reply),
-                "OK rc=%d override=%d chg=%d adp=%d led=%d chgCap=%s adpCap=%s ledCap=%s\n",
-                rc, (int)reason,
-                g_applied.inhibitCharge, g_applied.inhibitAdapter, g_applied.magSafeLED,
-                pv_channel_status_str(g_chgStatus), pv_channel_status_str(g_adpStatus),
-                pv_channel_status_str(g_ledStatus));
+    char *replyPtr = reply;
+    size_t replyCap = sizeof(reply);
+    char *cmd = buf;
+    dispatch_sync(g_hwQueue, ^{
+        if (strcmp(cmd, "PING") == 0) {
+            snprintf(replyPtr, replyCap,
+                "OK " PV_HELPER_VERSION " chgCap=%s adpCap=%s ledCap=%s chgKey=%s adpKey=%s chg=%d adp=%d led=%d\n",
+                pv_channel_status_str(g_chgStatus),
+                pv_channel_status_str(g_adpStatus),
+                pv_channel_status_str(g_ledStatus),
+                pv_chg_key_str(),
+                pv_adp_key_str(),
+                g_applied.inhibitCharge,
+                g_applied.inhibitAdapter,
+                g_applied.magSafeLED);
+        } else if (strcmp(cmd, "RESET") == 0) {
+            pv_reset_all();
+            snprintf(replyPtr, replyCap, "OK reset chg=0 adp=0 led=0\n");
+        } else if (strncmp(cmd, "APPLY ", 6) == 0) {
+            int chg = 0, adp = 0, led = 0, sleepAdp = 0, limit = 100;
+            if (sscanf(cmd + 6, "chg=%d adp=%d led=%d sleep_adp=%d limit=%d", &chg, &adp, &led, &sleepAdp, &limit) >= 3) {
+                g_desired.inhibitCharge = chg ? 1 : 0;
+                g_desired.inhibitAdapter = adp ? 1 : 0;
+                g_desired.magSafeLED = led;
+                g_desired.allowSleepDischarge = sleepAdp ? 1 : 0;
+                g_desired.bclmLimit = limit;
+                PVSafetyOverrideReason reason = PV_OVERRIDE_NONE;
+                int rc = pv_apply_hardware(g_desired, &reason);
+                snprintf(replyPtr, replyCap,
+                    "OK ver=" PV_HELPER_VERSION " rc=%d override=%d chg=%d adp=%d led=%d chgCap=%s adpCap=%s ledCap=%s chgKey=%s adpKey=%s\n",
+                    rc, (int)reason,
+                    g_applied.inhibitCharge, g_applied.inhibitAdapter, g_applied.magSafeLED,
+                    pv_channel_status_str(g_chgStatus), pv_channel_status_str(g_adpStatus),
+                    pv_channel_status_str(g_ledStatus),
+                    pv_chg_key_str(),
+                    pv_adp_key_str());
+            } else {
+                snprintf(replyPtr, replyCap, "ERR 400 invalid_apply_syntax\n");
+            }
+        } else if (strncmp(cmd, "POWERMODE ", 10) == 0) {
+            int rc = pv_set_powermode(cmd + 10);
+            if (rc == 0) snprintf(replyPtr, replyCap, "OK powermode=%s\n", cmd + 10);
+            else snprintf(replyPtr, replyCap, "ERR 500 pmset_failed\n");
         } else {
-            snprintf(reply, sizeof(reply), "ERR 400 invalid_apply_syntax\n");
+            snprintf(replyPtr, replyCap, "ERR 400 unknown_command\n");
         }
-    } else if (strncmp(buf, "POWERMODE ", 10) == 0) {
-        int rc = pv_set_powermode(buf + 10);
-        if (rc == 0) snprintf(reply, sizeof(reply), "OK powermode=%s\n", buf + 10);
-        else snprintf(reply, sizeof(reply), "ERR 500 pmset_failed\n");
-    } else {
-        snprintf(reply, sizeof(reply), "ERR 400 unknown_command\n");
-    }
+    });
 
-    write(clientFd, reply, strlen(reply));
+    (void)write(clientFd, reply, strlen(reply));
     close(clientFd);
 }
 
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--probe") == 0) {
         pv_probe_capabilities();
-        printf("OK v2 chgCap=%s adpCap=%s ledCap=%s\n",
+        printf("OK " PV_HELPER_VERSION " chgCap=%s adpCap=%s ledCap=%s chgKey=%s adpKey=%s\n",
                pv_channel_status_str(g_chgStatus),
                pv_channel_status_str(g_adpStatus),
-               pv_channel_status_str(g_ledStatus));
+               pv_channel_status_str(g_ledStatus),
+               pv_chg_key_str(),
+               pv_adp_key_str());
         if (g_smc) IOServiceClose(g_smc);
         return 0;
     }
@@ -407,7 +504,11 @@ int main(int argc, char **argv) {
         close(srv);
         return 1;
     }
-    chmod(PV_SOCK_PATH, 0666);
+    struct group *staff = getgrnam("staff");
+    if (staff) {
+        (void)chown(PV_SOCK_PATH, 0, staff->gr_gid);
+    }
+    chmod(PV_SOCK_PATH, 0660);
     if (listen(srv, 16) != 0) {
         perror("listen");
         close(srv);
@@ -415,6 +516,8 @@ int main(int argc, char **argv) {
     }
 
     dispatch_queue_t q = dispatch_queue_create("com.powerxss.helper.q", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t ipcQueue = dispatch_queue_create("com.powerxss.helper.ipc", DISPATCH_QUEUE_CONCURRENT);
+    g_hwQueue = q;
 
     // System sleep/wake observer
     g_powerRoot = IORegisterForSystemPower(NULL, &g_notifyPort, pv_power_callback, &g_notifier);
@@ -422,11 +525,21 @@ int main(int argc, char **argv) {
         IONotificationPortSetDispatchQueue(g_notifyPort, q);
     }
 
-    // Socket accept source
+    // Socket accept source (reads/writes execute on bounded concurrent ipcQueue so silent clients cannot stall q)
     dispatch_source_t acceptSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)srv, 0, q);
     dispatch_source_set_event_handler(acceptSrc, ^{
         int cfd = accept(srv, NULL, NULL);
-        if (cfd >= 0) pv_handle_client(cfd);
+        if (cfd < 0) return;
+        int cur = atomic_fetch_add(&g_activeClients, 1);
+        if (cur >= PV_MAX_CONCURRENT_CLIENTS) {
+            atomic_fetch_sub(&g_activeClients, 1);
+            close(cfd);
+            return;
+        }
+        dispatch_async(ipcQueue, ^{
+            pv_handle_client(cfd);
+            atomic_fetch_sub(&g_activeClients, 1);
+        });
     });
     dispatch_resume(acceptSrc);
 

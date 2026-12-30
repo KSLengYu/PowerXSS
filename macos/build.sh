@@ -26,16 +26,12 @@ esac
 
 mkdir -p "$DIST_DIR"
 rm -f "$DIST_DIR/com.powerxss.helper"
-if [ "$TARGET_ARCH" = "arm64" ]; then
-    echo "[1/4] Building privileged SMC daemon (com.powerxss.helper)..."
-    clang -O2 -Wall -Wextra -arch arm64 \
-        "$ROOT_DIR/Helper/PowerXSSSafety.c" \
-        "$ROOT_DIR/Helper/PowerXSSHelper.c" \
-        -framework IOKit -framework CoreFoundation \
-        -o "$DIST_DIR/com.powerxss.helper"
-else
-    echo "[1/4] Skipping com.powerxss.helper for $TARGET_ARCH (Hackintosh mode runs zero-root)."
-fi
+echo "[1/4] Building privileged SMC daemon (com.powerxss.helper, $TARGET_ARCH)..."
+clang -O2 -Wall -Wextra -arch "$TARGET_ARCH" \
+    "$ROOT_DIR/Helper/PowerXSSSafety.c" \
+    "$ROOT_DIR/Helper/PowerXSSHelper.c" \
+    -framework IOKit -framework CoreFoundation \
+    -o "$DIST_DIR/com.powerxss.helper"
 
 echo "[2/4] Building SwiftUI menu bar app ($APP_NAME, $TARGET_ARCH)..."
 swift build -c release --arch "$TARGET_ARCH"

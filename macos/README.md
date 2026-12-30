@@ -42,7 +42,7 @@ sudo rm -f /Library/LaunchDaemons/com.powerxss.helper.plist /Library/PrivilegedH
 
 ## 已知局限
 
-- 只支持 Apple Silicon Mac；Intel 机型的 `BCLM` 寄存器路径未实现。
+- `arm64` 面向 Apple Silicon Mac，`x86_64` 支持联想黑苹果（`VirtualSMC`/`IdeaVPC` 免 root）和 Intel 白苹果（经 Helper `v3` 使用 `BCLM`/`CH0B`+`CH0C`/`CH0I`/`CH0J`）。Intel 白苹果路径尚未在真机上验证。
 - 在 macOS 27 部分新款机型固件上，如果苹果给 `CHTE` 加了私有 entitlement 门禁，硬件停充通道在诊断栏会显示 `gated`，此时可切回「系统原生」模式或依靠 `CHIE` 放电通道。
 - 「高能耗进程」列表基于 `proc_pid_rusage` 的 CPU 时间和唤醒次数估算，macOS 未公开单进程精确硬件瓦数接口。
 - 构建脚本使用本地 ad-hoc 签名（`codesign --sign -`），未经 Apple 公证，拷贝到其他 Mac 会被 Gatekeeper 拦截；确认来源可信或自行构建后，首次打开执行 `xattr -cr /Applications/PowerXSS.app`。

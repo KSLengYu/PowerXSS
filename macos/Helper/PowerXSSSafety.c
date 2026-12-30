@@ -6,9 +6,16 @@ PVSafetyDecision pv_safety_evaluate(PVDesiredState desired, PVHardwareContext ct
     out.effective = desired;
     out.reason = PV_OVERRIDE_NONE;
 
-    // Sanitize LED code
+    // Sanitize LED code & BCLM target
     if (out.effective.magSafeLED < 0 || out.effective.magSafeLED > 4) {
         out.effective.magSafeLED = 0;
+    }
+    if (out.effective.inhibitCharge) {
+        if (out.effective.bclmLimit < 20 || out.effective.bclmLimit > 100) {
+            out.effective.bclmLimit = 80;
+        }
+    } else {
+        out.effective.bclmLimit = 100;
     }
 
     // 1. Shutdown -> release everything back to firmware default
@@ -16,6 +23,7 @@ PVSafetyDecision pv_safety_evaluate(PVDesiredState desired, PVHardwareContext ct
         out.effective.inhibitCharge = 0;
         out.effective.inhibitAdapter = 0;
         out.effective.magSafeLED = 0;
+        out.effective.bclmLimit = 100;
         out.reason = PV_OVERRIDE_SHUTDOWN;
         return out;
     }
@@ -28,6 +36,7 @@ PVSafetyDecision pv_safety_evaluate(PVDesiredState desired, PVHardwareContext ct
         out.effective.inhibitCharge = 0;
         out.effective.inhibitAdapter = 0;
         out.effective.magSafeLED = 0;
+        out.effective.bclmLimit = 100;
         return out;
     }
 
@@ -36,6 +45,7 @@ PVSafetyDecision pv_safety_evaluate(PVDesiredState desired, PVHardwareContext ct
         out.effective.inhibitCharge = 0;
         out.effective.inhibitAdapter = 0;
         out.effective.magSafeLED = 0;
+        out.effective.bclmLimit = 100;
         out.reason = PV_OVERRIDE_BATTERY_UNKNOWN;
         return out;
     }
@@ -47,6 +57,7 @@ PVSafetyDecision pv_safety_evaluate(PVDesiredState desired, PVHardwareContext ct
         }
         out.effective.inhibitCharge = 0;
         out.effective.inhibitAdapter = 0;
+        out.effective.bclmLimit = 100;
         if (out.effective.magSafeLED == 2) {
             out.effective.magSafeLED = 3; // charging amber
         }
@@ -82,12 +93,17 @@ int pv_smc_write_allowed(const char *key, uint32_t size, const uint8_t *bytes) {
         return bytes[0] == 0x00 || bytes[0] == 0x08;
     }
 
-    // 4. Legacy adapter disconnect: CH0I (1 byte: 0x01 or 0x00)
-    if (strcmp(key, "CH0I") == 0 && size == 1) {
+    // 4. Legacy adapter disconnect: CH0I / CH0J (1 byte: 0x01 or 0x00)
+    if ((strcmp(key, "CH0I") == 0 || strcmp(key, "CH0J") == 0) && size == 1) {
         return bytes[0] == 0x00 || bytes[0] == 0x01;
     }
 
-    // 5. MagSafe 3 LED indicator: ACLC (1 byte: 0x00 auto, 0x01 off, 0x02 green, 0x03 amber, 0x04 blink)
+    // 5. Intel Mac hardware charge ceiling: BCLM (1 byte: 20..100)
+    if (strcmp(key, "BCLM") == 0 && size == 1) {
+        return bytes[0] >= 20 && bytes[0] <= 100;
+    }
+
+    // 6. MagSafe 3 LED indicator: ACLC (1 byte: 0x00 auto, 0x01 off, 0x02 green, 0x03 amber, 0x04 blink)
     if (strcmp(key, "ACLC") == 0 && size == 1) {
         return bytes[0] <= 0x04;
     }

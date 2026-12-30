@@ -6,10 +6,12 @@ namespace PowerXSS.Core.Hardware;
 public sealed class ChargeCoordinator : IDisposable
 {
     private readonly GlassAppleSmcBackend _glass = new();
-    private readonly Win32BatteryBackend _win32 = new();
+    private readonly WindowsPcBackend _pc = new();
     private readonly WindowsSystemControl _sys = new();
     private readonly HealthHistoryStore _store;
     private readonly object _sync = new();
+    private readonly object _sampleLock = new();
+    private volatile bool _disposed;
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
@@ -31,6 +33,8 @@ public sealed class ChargeCoordinator : IDisposable
     private bool? _lastAdapterInhibit;
     private byte? _lastLed;
     private int? _lastFn7Limit;
+    private int? _lastAsusLimit;
+    private string? _lastOemLimitKey;
     private bool _v4CheckedUnavailable;
 
     public ChargePolicyConfig Config { get; private set; }
@@ -86,6 +90,8 @@ public sealed class ChargeCoordinator : IDisposable
             _lastAdapterInhibit = null;
             _lastLed = null;
             _lastFn7Limit = null;
+            _lastAsusLimit = null;
+            _lastOemLimitKey = null;
         }
         _ = Task.Run(SampleOnce);
     }
@@ -189,19 +195,100 @@ public sealed class ChargeCoordinator : IDisposable
         StateChanged?.Invoke();
     }
 
+    public void SetLenovoBatteryMode(LenovoBatteryMode mode)
+    {
+        _ = Task.Run(() =>
+        {
+            var (ok, msg) = _pc.SetLenovoBatteryMode(mode);
+            if (!ok) StatusBannerMessage = msg;
+            SampleOnce();
+        });
+    }
+
+    public void SetLenovoAlwaysOnUsb(LenovoAlwaysOnUsbMode mode)
+    {
+        _ = Task.Run(() =>
+        {
+            var (ok, msg) = _pc.SetLenovoAlwaysOnUsb(mode);
+            if (!ok) StatusBannerMessage = msg;
+            SampleOnce();
+        });
+    }
+
+    public void SetLenovoFnLock(bool enabled)
+    {
+        _ = Task.Run(() =>
+        {
+            var (ok, msg) = _pc.SetLenovoFnLock(enabled);
+            if (!ok) StatusBannerMessage = msg;
+            SampleOnce();
+        });
+    }
+
+    public void SetLenovoSmartFanMode(int rawMode)
+    {
+        _ = Task.Run(() =>
+        {
+            var (ok, msg) = _pc.SetLenovoSmartFanMode(rawMode);
+            if (!ok) StatusBannerMessage = msg;
+            SampleOnce();
+        });
+    }
+
+    public void SetAsusPerformanceMode(AsusPerformanceMode mode)
+    {
+        _ = Task.Run(() =>
+        {
+            var (ok, msg) = _pc.SetAsusPerformanceMode(mode);
+            if (!ok) StatusBannerMessage = msg;
+            SampleOnce();
+        });
+    }
+
+    public void SetAcerChargeLimit(bool enabled)
+    {
+        _ = Task.Run(() =>
+        {
+            var (ok, msg) = _pc.SetAcerChargeLimit(enabled);
+            if (!ok) StatusBannerMessage = msg;
+            SampleOnce();
+        });
+    }
+
     public void ReleaseHardwareOnQuit()
     {
         _sys.SetPreventSleep(false);
-        if (!Config.ReleaseOnQuit || !_glass.IsConnected || _glass.Capabilities.ReadOnlyHandle) return;
-        if (_glass.Capabilities.SupportsV4WriteIoCtl)
+        if (!Config.ReleaseOnQuit) return;
+        if (_glass.IsConnected && !_glass.Capabilities.ReadOnlyHandle)
         {
-            _glass.SetAdapterInhibit(false);
-            _glass.SetChargeInhibit(false);
-            _glass.SetMagSafeLed(0);
+            if (_glass.Capabilities.SupportsV4WriteIoCtl)
+            {
+                _glass.SetAdapterInhibit(false);
+                _glass.SetChargeInhibit(false);
+                _glass.SetMagSafeLed(0);
+            }
+            else if (_glass.Capabilities.SupportsFn7ChargeLimit)
+            {
+                _glass.SetChargeLimitFn7(100);
+            }
         }
-        else if (_glass.Capabilities.SupportsFn7ChargeLimit)
+        else
         {
-            _glass.SetChargeLimitFn7(100);
+            switch (_pc.Capabilities.PlatformKind)
+            {
+                case WindowsPlatformKind.AsusOem:
+                    _pc.SetAsusChargeLimit(100);
+                    break;
+                case WindowsPlatformKind.ThinkPadOem:
+                    _pc.SetThinkPadThresholds(0, 100);
+                    break;
+                case WindowsPlatformKind.DellOem:
+                    _pc.SetDellChargeLimit(false, 50, 100);
+                    break;
+                case WindowsPlatformKind.FrameworkOem:
+                    _pc.SetFrameworkChargeLimit(false, 100);
+                    break;
+            }
         }
     }
 
@@ -219,13 +306,22 @@ public sealed class ChargeCoordinator : IDisposable
 
     private void SampleOnce()
     {
-        ISmcBackend active = _glass.TryOpenOrRefresh() ? _glass : _win32;
-        if (ReferenceEquals(active, _win32)) _win32.TryOpenOrRefresh();
+        lock (_sampleLock)
+        {
+            if (_disposed) return;
+            SampleOnceCore();
+        }
+    }
+
+    private void SampleOnceCore()
+    {
+        ISmcBackend active = _glass.TryOpenOrRefresh() ? _glass : _pc;
+        if (ReferenceEquals(active, _pc)) _pc.TryOpenOrRefresh();
 
         var snap = active.ReadSnapshot();
-        if (snap is null && !ReferenceEquals(active, _win32) && _win32.TryOpenOrRefresh())
+        if (snap is null && !ReferenceEquals(active, _pc) && _pc.TryOpenOrRefresh())
         {
-            active = _win32;
+            active = _pc;
             snap = active.ReadSnapshot();
         }
         if (snap is null) return;
@@ -279,7 +375,8 @@ public sealed class ChargeCoordinator : IDisposable
 
             _holdingLatch = decision.NextHoldingLatch;
             _heatPaused = decision.NextHeatPaused;
-            if (_manualTopUp && pct >= 100) _manualTopUp = false;
+            if (decision.ClearManualTopUp) _manualTopUp = false;
+            if (decision.ClearManualForceDischarge) _manualForceDischarge = false;
 
             if (snap.DesignCapacityMah > 500 && snap.RawMaxMah > 500 && (now - _lastHistoryWrite) >= TimeSpan.FromMinutes(30))
             {
@@ -306,22 +403,173 @@ public sealed class ChargeCoordinator : IDisposable
 
         Snapshot = snap;
         Sankey = SankeyGraphBuilder.Build(snap);
-        bool chlsDischarging = !active.Capabilities.SupportsV4WriteIoCtl
-            && active.Capabilities.SupportsFn7ChargeLimit
-            && snap.PhysicalCableAttached
-            && snap.AdapterInputW <= 0.3
-            && snap.BatteryNetW < -0.5
-            && Config.Enabled
-            && snap.EffectivePercent(Config.UseHardwarePercent) > Config.TargetLimit;
-        ActiveAction = chlsDischarging
-            ? new(ActivePowerKind.AutoDischargingToLimit, $"自动放电至 {Config.TargetLimit}% (CHLS)")
-            : decision.Action;
+        if (snap.PlatformKind == WindowsPlatformKind.AppleSiliconSmc)
+        {
+            bool chlsDischarging = !active.Capabilities.SupportsV4WriteIoCtl
+                && active.Capabilities.SupportsFn7ChargeLimit
+                && snap.PhysicalCableAttached
+                && snap.AdapterInputW <= 0.3
+                && snap.BatteryNetW < -0.5
+                && Config.Enabled
+                && snap.EffectivePercent(Config.UseHardwarePercent) > Config.TargetLimit;
+            ActiveAction = chlsDischarging
+                ? new(ActivePowerKind.AutoDischargingToLimit, $"自动放电至 {Config.TargetLimit}% (CHLS)")
+                : decision.Action;
+        }
+        else
+        {
+            ActiveAction = ResolvePcActiveAction(snap, Config);
+        }
         Capabilities = active.Capabilities;
         StateChanged?.Invoke();
     }
 
+    private static ActivePowerAction ResolvePcActiveAction(PowerSnapshot snap, ChargePolicyConfig cfg)
+    {
+        if (snap.PlatformKind == WindowsPlatformKind.LenovoOem && snap.LenovoOem is { Available: true } len)
+        {
+            if (len.BatteryMode == LenovoBatteryMode.Conservation)
+                return new(ActivePowerKind.OemConservationMode, snap.PhysicalCableAttached ? "电池养护中 (~75–80%)" : "使用电池供电 (已开养护)");
+            if (len.BatteryMode == LenovoBatteryMode.RapidCharge)
+                return new(ActivePowerKind.OemRapidCharge, snap.PhysicalCableAttached ? "快速充电中" : "使用电池供电 (快充待命)");
+            if (!snap.PhysicalCableAttached)
+                return new(ActivePowerKind.MonitoringOnly, "使用电池供电");
+            return snap.IsCharging
+                ? new(ActivePowerKind.ChargingToLimit, "标准充电")
+                : new(ActivePowerKind.MonitoringOnly, "外接电源供电");
+        }
+
+        if (snap.PlatformKind == WindowsPlatformKind.ThinkPadOem)
+        {
+            if (!snap.PhysicalCableAttached)
+                return new(ActivePowerKind.MonitoringOnly, "使用电池供电");
+            if (cfg.Enabled)
+            {
+                int stop = Math.Clamp(cfg.TargetLimit, 40, 100);
+                int start = cfg.SailingEnabled ? Math.Clamp(cfg.ResumeThreshold, 35, Math.Max(35, stop - 5)) : Math.Max(35, stop - 5);
+                return new(ActivePowerKind.OemChargeLimit, stop >= 100 ? "标准充电" : $"ThinkPad 阈值 {start}–{stop}%");
+            }
+            return snap.IsCharging ? new(ActivePowerKind.ChargingToLimit, "标准充电") : new(ActivePowerKind.MonitoringOnly, "外接电源供电");
+        }
+
+        if (snap.PlatformKind == WindowsPlatformKind.DellOem)
+        {
+            if (!snap.PhysicalCableAttached)
+                return new(ActivePowerKind.MonitoringOnly, "使用电池供电");
+            if (cfg.Enabled)
+            {
+                int stop = Math.Clamp(cfg.TargetLimit, 55, 100);
+                int start = cfg.SailingEnabled ? Math.Clamp(cfg.ResumeThreshold, 50, Math.Min(95, stop - 5)) : Math.Max(50, stop - 5);
+                return new(ActivePowerKind.OemChargeLimit, stop >= 100 ? "Dell 标准充电" : $"Dell BIOS 限充 {start}–{stop}%");
+            }
+            return snap.IsCharging ? new(ActivePowerKind.ChargingToLimit, "Dell 标准充电") : new(ActivePowerKind.MonitoringOnly, "外接电源供电");
+        }
+
+        if (snap.PlatformKind == WindowsPlatformKind.AcerOem)
+        {
+            if (snap.AcerOem is { ChargeLimitEnabled: true })
+                return new(ActivePowerKind.OemConservationMode, snap.PhysicalCableAttached ? "Acer 80% 养护中" : "使用电池供电 (已开 80%)");
+            if (!snap.PhysicalCableAttached)
+                return new(ActivePowerKind.MonitoringOnly, "使用电池供电");
+            return snap.IsCharging ? new(ActivePowerKind.ChargingToLimit, "标准充电") : new(ActivePowerKind.MonitoringOnly, "外接电源供电");
+        }
+
+        if (snap.PlatformKind == WindowsPlatformKind.FrameworkOem)
+        {
+            if (!snap.PhysicalCableAttached)
+                return new(ActivePowerKind.MonitoringOnly, "使用电池供电");
+            if (cfg.Enabled)
+            {
+                int lim = Math.Clamp(cfg.TargetLimit, 20, 100);
+                return new(ActivePowerKind.OemChargeLimit, $"Framework 硬件限充 {lim}%");
+            }
+            return snap.IsCharging ? new(ActivePowerKind.ChargingToLimit, "标准充电") : new(ActivePowerKind.MonitoringOnly, "外接电源供电");
+        }
+
+        if (snap.PlatformKind == WindowsPlatformKind.AsusOem)
+        {
+            if (!snap.PhysicalCableAttached)
+                return new(ActivePowerKind.MonitoringOnly, "使用电池供电");
+            if (cfg.Enabled)
+            {
+                int lim = Math.Clamp(cfg.TargetLimit, 40, 100);
+                return new(ActivePowerKind.OemChargeLimit, $"ASUS 硬件限充 {lim}%");
+            }
+            return snap.IsCharging
+                ? new(ActivePowerKind.ChargingToLimit, "标准充电")
+                : new(ActivePowerKind.MonitoringOnly, "外接电源供电");
+        }
+
+        if (!snap.PhysicalCableAttached)
+            return new(ActivePowerKind.MonitoringOnly, "使用电池供电");
+        return snap.IsCharging
+            ? new(ActivePowerKind.ChargingToLimit, "电池充电中")
+            : new(ActivePowerKind.MonitoringOnly, "外接电源供电");
+    }
+
     private void ApplyBackendControls(ISmcBackend backend, PolicyDecisionOutput decision)
     {
+        if (backend is WindowsPcBackend pc)
+        {
+            switch (backend.Capabilities.PlatformKind)
+            {
+                case WindowsPlatformKind.AsusOem:
+                {
+                    int target = Config.Enabled ? Math.Clamp(Config.TargetLimit, 40, 100) : 100;
+                    if (_lastAsusLimit != target)
+                    {
+                        var (ok, msg) = pc.SetAsusChargeLimit(target);
+                        if (ok) _lastAsusLimit = target;
+                        else StatusBannerMessage ??= msg;
+                    }
+                    break;
+                }
+                case WindowsPlatformKind.ThinkPadOem when !backend.Capabilities.ReadOnlyHandle:
+                {
+                    int stop = Config.Enabled ? Math.Clamp(Config.TargetLimit, 40, 100) : 100;
+                    int start = (Config.Enabled && stop < 100)
+                        ? (Config.SailingEnabled ? Math.Clamp(Config.ResumeThreshold, 35, Math.Max(35, stop - 5)) : Math.Max(35, stop - 5))
+                        : 0;
+                    var key = $"tp:{start}:{stop}";
+                    if (_lastOemLimitKey != key)
+                    {
+                        var (ok, msg) = pc.SetThinkPadThresholds(start, stop);
+                        if (ok) _lastOemLimitKey = key;
+                        else StatusBannerMessage ??= msg;
+                    }
+                    break;
+                }
+                case WindowsPlatformKind.DellOem:
+                {
+                    bool enabled = Config.Enabled && Config.TargetLimit < 100;
+                    int stop = Math.Clamp(Config.TargetLimit, 55, 100);
+                    int start = Config.SailingEnabled ? Math.Clamp(Config.ResumeThreshold, 50, Math.Min(95, stop - 5)) : Math.Max(50, stop - 5);
+                    var key = $"dell:{enabled}:{start}:{stop}";
+                    if (_lastOemLimitKey != key)
+                    {
+                        var (ok, msg) = pc.SetDellChargeLimit(enabled, start, stop);
+                        if (ok) _lastOemLimitKey = key;
+                        else StatusBannerMessage ??= msg;
+                    }
+                    break;
+                }
+                case WindowsPlatformKind.FrameworkOem:
+                {
+                    bool enabled = Config.Enabled && Config.TargetLimit < 100;
+                    int maxPct = Math.Clamp(Config.TargetLimit, 20, 100);
+                    var key = $"fw:{enabled}:{maxPct}";
+                    if (_lastOemLimitKey != key)
+                    {
+                        var (ok, msg) = pc.SetFrameworkChargeLimit(enabled, maxPct);
+                        if (ok) _lastOemLimitKey = key;
+                        else StatusBannerMessage ??= msg;
+                    }
+                    break;
+                }
+            }
+            return;
+        }
+
         if (backend is not GlassAppleSmcBackend || backend.Capabilities.ReadOnlyHandle)
             return;
 
@@ -365,11 +613,15 @@ public sealed class ChargeCoordinator : IDisposable
 
     public void Dispose()
     {
-        ReleaseHardwareOnQuit();
+        _disposed = true;
         _cts?.Cancel();
         try { _loopTask?.Wait(1500); } catch { }
+        lock (_sampleLock)
+        {
+            ReleaseHardwareOnQuit();
+        }
         _cts?.Dispose();
         _glass.Dispose();
-        _win32.Dispose();
+        _pc.Dispose();
     }
 }

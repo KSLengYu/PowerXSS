@@ -51,10 +51,12 @@ static id pv_makeClient(void) {
         if (err || limit < 50 || limit > 100) {
             return @{@"supported": @NO, @"error": err.localizedDescription ?: @"无法读取系统充电上限"};
         }
+        err = nil;
         id steps = [client availableChargeLimitsWithError:&err];
         if (err || ![steps isKindOfClass:[NSArray class]] || [(NSArray *)steps count] == 0) {
             steps = @[@80, @85, @90, @95, @100];
         }
+        err = nil;
         NSUInteger enabledRaw = [client isMCLCurrentlyEnabled:&err];
         BOOL enabled = (err == nil) ? (enabledRaw != 0 && limit < 100) : (limit < 100);
         return @{
@@ -94,7 +96,7 @@ static id pv_makeClient(void) {
             }
             usleep(120000);
         }
-        return @{@"supported": @YES, @"ok": @YES, @"limit": @(limit)};
+        return @{@"supported": @YES, @"ok": @NO, @"verified": @NO, @"limit": @(limit), @"error": @"系统充电上限校验超时，未读到目标档位"};
     }
 }
 

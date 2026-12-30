@@ -204,6 +204,9 @@ public struct PopoverRootView: View {
                 snapshot: s,
                 graph: coordinator.sankey,
                 useHardwarePercent: coordinator.config.useHardwarePercent,
+                chargerPacerEnabled: coordinator.config.chargerThermalPacerEnabled,
+                chargerPacerState: coordinator.chargerPacerState,
+                chargerPacerThirdPartyOnly: coordinator.config.chargerPacerThirdPartyOnly,
                 selectedNode: $selectedNode
             )
 
@@ -275,10 +278,12 @@ public struct PopoverRootView: View {
         case .holdingAtLimit, .legionConservationHolding: return .green
         case .nativeSystemManaged(let l):
             return (coordinator.snapshot.physicalCableAttached && !coordinator.snapshot.isCharging && l < 100) ? .green : .accentColor
-        case .autoDischargingToLimit, .manualForceDischarge, .calibrating, .legionRapidCharging, .legionBatteryDischarging:
+        case .autoDischargingToLimit, .manualForceDischarge, .calibrating, .legionRapidCharging, .legionBatteryDischarging, .onBattery:
             return .orange
         case .heatPaused:
             return .red
+        case .chargerThermalCooling(_, _, _, let adapterRest, _):
+            return adapterRest ? .orange : .teal
         case .chargingToLimit, .manualTopUpToFull, .legionConservationCharging, .legionNormalCharging:
             return .accentColor
         case .monitoringOnly:

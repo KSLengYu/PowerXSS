@@ -50,7 +50,7 @@ public struct SettingsTabView: View {
                     Spacer()
                 }
 
-                if coordinator.platformMode == .appleSilicon {
+                if coordinator.platformMode.usesAppleSMCHelper {
                     HStack {
                         Toggle("退出应用时自动解除硬件限充锁定", isOn: $coordinator.config.releaseOnQuit)
                             .toggleStyle(.checkbox)
@@ -116,25 +116,31 @@ public struct SettingsTabView: View {
                         .font(.system(size: 12, weight: .semibold))
                     Spacer()
                     let hs = coordinator.helperStatus
+                    let curVer = hs.version.isEmpty ? "旧版" : hs.version
                     Circle()
                         .fill(hs.needsUpgrade ? Color.orange : (hs.isInstalledAndRunning ? Color.green : Color.secondary.opacity(0.45)))
                         .frame(width: 7, height: 7)
-                    Text(hs.usingLegacyPowerVeinHelper ? "旧版 PowerVein Helper" : (hs.needsUpgrade ? "Helper 需更新 (v1)" : (hs.isInstalledAndRunning ? "Helper 运行中 (\(hs.version))" : "Helper 未安装")))
+                    Text(hs.usingLegacyPowerVeinHelper ? "旧版 PowerVein Helper" : (hs.needsUpgrade ? "Helper 需更新 (\(curVer))" : (hs.isInstalledAndRunning ? "Helper 运行中 (\(hs.version))" : "Helper 未安装")))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
 
                 let hs = coordinator.helperStatus
+                let targetVer = HelperStatusSnapshot.expectedVersion
                 let nat = coordinator.nativeChargeStatus
+                let chgLabel = hs.chargeKey.isEmpty ? "CHTE" : hs.chargeKey
+                let adpLabel = hs.adapterKey.isEmpty ? "CHIE" : hs.adapterKey
                 Text(
-                    "CHTE:\(hs.chargeCap)  CHIE:\(hs.adapterCap)  ACLC:\(hs.ledCap)  PowerUI:\(nat.supported ? "\(nat.limit)%" : "n/a")"
+                    coordinator.platformMode == .intelMac
+                        ? "\(chgLabel):\(hs.chargeCap)  \(adpLabel):\(hs.adapterCap)  ACLC:\(hs.ledCap)"
+                        : "\(chgLabel):\(hs.chargeCap)  \(adpLabel):\(hs.adapterCap)  ACLC:\(hs.ledCap)  PowerUI:\(nat.supported ? "\(nat.limit)%" : "n/a")"
                 )
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
 
                 HStack(spacing: 8) {
                     if hs.needsUpgrade {
-                        Button(hs.usingLegacyPowerVeinHelper ? "一键迁移" : "一键更新 (v2)") {
+                        Button(hs.usingLegacyPowerVeinHelper ? "一键迁移" : "一键更新 (\(targetVer))") {
                             coordinator.installHelper()
                         }
                         .buttonStyle(.borderedProminent)

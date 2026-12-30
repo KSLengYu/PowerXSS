@@ -499,6 +499,10 @@ struct PowerXSSMain {
         snap.adapterLossW = bioData.adapterLossW
         snap.soc = socData
         snap.adapterRatedWatts = bioData.adapterWatts
+        snap.adapterDescription = bioData.adapterDesc
+        snap.adapterID = bioData.adapterID
+        snap.adapterManufacturer = bioData.adapterManufacturer
+        snap.adapterName = bioData.adapterName
         snap.pdProfiles = bioData.pdProfiles
         snap.cellVoltagesMV = bioData.cellVoltagesMV
         snap.batteryTempC = smcData.tempsC.max() ?? bioData.tempC
@@ -518,9 +522,12 @@ struct PowerXSSMain {
             let cells = snap.cellVoltagesMV.map { String(format: "%.3fV", Double($0)/1000.0) }.joined(separator: " / ")
             print("Cells       : \(cells) (Δ\(snap.cellDeltaMV ?? 0)mV) | Health \(String(format: "%.1f%%", snap.healthPercent)) (\(snap.cycleCount) cycles)")
         }
-        print(String(format: "Adapter     : %@ (%dW rated) | %.2fV × %.2fA = %.2fW (loss %.2fW)",
+        let adapterKind = snap.physicalCableAttached
+            ? (snap.isThirdPartyAdapter ? " [3rd-party PD]" : " [Apple]")
+            : ""
+        print(String(format: "Adapter     : %@ (%dW rated%@) | %.2fV × %.2fA = %.2fW (loss %.2fW)",
                      snap.physicalCableAttached ? "Attached" : "Unplugged",
-                     snap.adapterRatedWatts, snap.adapterVoltageV, snap.adapterCurrentA, snap.adapterInputW, snap.adapterLossW))
+                     snap.adapterRatedWatts, adapterKind, snap.adapterVoltageV, snap.adapterCurrentA, snap.adapterInputW, snap.adapterLossW))
         print(String(format: "Sankey Flow : [In: Adapter %.2fW + BatDis %.2fW = Bus %.2fW] -> [Out: Chip %.2fW (CPU %.2fW [P %.2f / E %.2f], GPU %.2fW, DRAM %.2fW, ANE %.2fW) + Display %.2fW + Other %.2fW + BatChg %.2fW]",
                      sankey.adapterInW, sankey.batteryDischargeW, sankey.totalBusW,
                      sankey.chipW, socData.cpuTotalW, socData.cpuPerformanceW, socData.cpuEfficiencyW, socData.gpuW, socData.dramW, socData.aneW,
@@ -540,9 +547,35 @@ struct PowerXSSMain {
         }
 
         #if arch(x86_64)
-        // 1. VirtualSMC / SMCProcessor RAPL read check
         let smc = SMCService()
         let sData = smc.sample()
+        let bio = BatteryIOService()
+        let bData = bio.sample()
+
+        if PlatformHardwareMode.current == .intelMac {
+            pass("PlatformMode", "intelMac (Real Intel AppleSMC)")
+            if (0...100).contains(bData.uiPercent) && bData.designMAH > 500 && bData.rawMaxMAH > 500 {
+                pass("BatteryIOService", "ui=\(bData.uiPercent)% max=\(bData.rawMaxMAH)mAh design=\(bData.designMAH)mAh cycles=\(bData.cycleCount)")
+            } else {
+                fail("BatteryIOService", "ui=\(bData.uiPercent) max=\(bData.rawMaxMAH) design=\(bData.designMAH)")
+            }
+            pass("IntelSMC", String(format: "PSTR=%.2fW PDTR=%.2fW PDBR=%.2fW RAPL=%.2fW CHTE/CH0B/BCLM=%@ CHIE/CH0I/CH0J=%@ ACLC=%@",
+                                    sData.systemTotalW ?? 0, sData.adapterInW ?? 0, sData.displayW ?? 0, sData.cpuPackageW ?? 0,
+                                    sData.hasCHTE ? "yes" : "no", sData.hasCHIE ? "yes" : "no", sData.hasACLC ? "yes" : "no"))
+            let helper = HelperClient().ping()
+            pass("Helper", "running=\(helper.isInstalledAndRunning) chg=\(helper.chargeKey)(\(helper.chargeCap)) adp=\(helper.adapterKey)(\(helper.adapterCap))")
+            let procSvc = ProcessEnergyService()
+            _ = procSvc.sampleTopProcesses(limit: 6)
+            Thread.sleep(forTimeInterval: 0.6)
+            let procs = procSvc.sampleTopProcesses(limit: 6)
+            pass("ProcessEnergyService", "topCount=\(procs.count)")
+            let store = HealthStore()
+            pass("HealthStore", "recentRecords=\(store.recentRecords(limit: 5).count)")
+            if failed { exit(1) }
+            return
+        }
+
+        // 1. VirtualSMC / SMCProcessor RAPL read check
         if let pkg = sData.cpuPackageW, pkg >= 0, pkg < 500 {
             pass("VirtualSMC RAPL", String(format: "PCPT=%.2fW cores=%.2fW iGPU=%.2fW coreTemps=%d",
                                            pkg, sData.cpuCoresW ?? 0, sData.iGPUW ?? 0, sData.cpuCoreTempsC.count))
@@ -551,8 +584,6 @@ struct PowerXSSMain {
         }
 
         // 2. BatteryIOService check (verify percentage is normalized 0...100)
-        let bio = BatteryIOService()
-        let bData = bio.sample()
         if (0...100).contains(bData.uiPercent) && bData.designMAH > 1000 && bData.rawMaxMAH > 1000 {
             pass("BatteryIOService", "ui=\(bData.uiPercent)% max=\(bData.rawMaxMAH)mAh design=\(bData.designMAH)mAh cycles=\(bData.cycleCount)")
         } else {

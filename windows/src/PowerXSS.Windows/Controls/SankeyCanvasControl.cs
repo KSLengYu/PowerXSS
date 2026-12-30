@@ -77,10 +77,31 @@ public sealed class SankeyCanvasControl : Control
         var green = Color.FromRgb(34, 197, 94);
         var orange = Color.FromRgb(245, 158, 11);
         var blue = Color.FromRgb(59, 130, 246);
+        var violet = Color.FromRgb(139, 92, 246);
         var cyan = Color.FromRgb(6, 182, 212);
         var slate = isDark ? Color.FromRgb(148, 163, 184) : Color.FromRgb(100, 116, 139);
 
-        var layouts = ComputeLayouts(size, green, orange, blue, cyan, slate);
+        if (_graph.Edges.Count == 0)
+        {
+            _lastLayouts = new List<NodeLayout>();
+            var emptyTitle = _snapshot.PhysicalCableAttached
+                ? "外接电源直供 · 电池旁路 (0 W)"
+                : "等待功耗采样…";
+            var emptySub = _snapshot.PlatformKind != WindowsPlatformKind.AppleSiliconSmc
+                ? "未检测到独立功耗传感器（可开启 HWiNFO 共享内存）"
+                : "连接硬件驱动后显示实时能量流";
+            var ft1 = new FormattedText(emptyTitle, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold), 12, new SolidColorBrush(primaryText));
+            var ft2 = new FormattedText(emptySub, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Normal), 10.5, new SolidColorBrush(secondaryText));
+            double totalH = ft1.Height + 4 + ft2.Height;
+            double topY = (size.Height - totalH) * 0.5;
+            ctx.DrawText(ft1, new Point((size.Width - ft1.Width) * 0.5, topY));
+            ctx.DrawText(ft2, new Point((size.Width - ft2.Width) * 0.5, topY + ft1.Height + 4));
+            return;
+        }
+
+        var layouts = ComputeLayouts(size, green, orange, blue, violet, cyan, slate);
         _lastLayouts = layouts;
         var map = layouts.ToDictionary(l => l.Id);
 
@@ -143,25 +164,40 @@ public sealed class SankeyCanvasControl : Control
         }
     }
 
-    private List<NodeLayout> ComputeLayouts(Size size, Color green, Color orange, Color blue, Color cyan, Color slate)
+    private List<NodeLayout> ComputeLayouts(Size size, Color green, Color orange, Color blue, Color violet, Color cyan, Color slate)
     {
-        const double padTop = 12, padBottom = 12, barW = 7, leftX = 86;
-        double rightX = size.Width - 96 - barW;
+        const double padTop = 12, padBottom = 12, barW = 7, leftX = 92;
+        double rightX = size.Width - 102 - barW;
         double usableH = Math.Max(80, size.Height - padTop - padBottom);
         double totalW = Math.Max(0.5, _graph.TotalBusW);
 
         var leftSpecs = new List<(SankeyNodeID, string, double, Color)>();
         if (_graph.AdapterInW > 0.05)
-            leftSpecs.Add((SankeyNodeID.Adapter, _snapshot.AdapterRatedWatts > 0 ? $"{_snapshot.AdapterRatedWatts}W 电源" : "外接电源", _graph.AdapterInW, green));
+        {
+            string adapterLabel = _graph.IsPartialAcMetered
+                ? "外接电源(已测)"
+                : (_snapshot.AdapterRatedWatts > 0 ? $"{_snapshot.AdapterRatedWatts}W 电源" : "外接电源");
+            leftSpecs.Add((SankeyNodeID.Adapter, adapterLabel, _graph.AdapterInW, green));
+        }
         if (_graph.BatteryDischargeW > 0.15)
             leftSpecs.Add((SankeyNodeID.BatterySource, "电池供电", _graph.BatteryDischargeW, orange));
         if (leftSpecs.Count == 0)
             leftSpecs.Add((SankeyNodeID.BatterySource, "电池供电", totalW, orange));
 
         var rightSpecs = new List<(SankeyNodeID, string, double, Color)>();
-        if (_graph.ChipW > 0.05) rightSpecs.Add((SankeyNodeID.Chip, "芯片 SoC", _graph.ChipW, blue));
+        if (_graph.ChipW > 0.05) rightSpecs.Add((SankeyNodeID.Chip, _graph.ChipLabel, _graph.ChipW, blue));
+        if (_graph.DiscreteGpuW > 0.05)
+        {
+            string gName = _snapshot.DiscreteGpu?.Name ?? "";
+            string gpuLabel = gName.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+                ? "NVIDIA 独显"
+                : (gName.Contains("AMD", StringComparison.OrdinalIgnoreCase) || gName.Contains("Radeon", StringComparison.OrdinalIgnoreCase)
+                    ? "AMD 独显"
+                    : "独立显卡");
+            rightSpecs.Add((SankeyNodeID.DiscreteGpu, gpuLabel, _graph.DiscreteGpuW, violet));
+        }
         if (_graph.DisplayW > 0.05) rightSpecs.Add((SankeyNodeID.Display, "内建屏幕", _graph.DisplayW, cyan));
-        if (_graph.OtherSystemW > 0.05) rightSpecs.Add((SankeyNodeID.OtherSystem, "主板与外设", _graph.OtherSystemW, slate));
+        if (_graph.OtherSystemW > 0.05) rightSpecs.Add((SankeyNodeID.OtherSystem, _graph.OtherSystemLabel, _graph.OtherSystemW, slate));
         if (_graph.BatteryChargeW > 0.15) rightSpecs.Add((SankeyNodeID.BatteryCharge, "充入电池", _graph.BatteryChargeW, green));
 
         List<NodeLayout> Stack(List<(SankeyNodeID Id, string Title, double Watts, Color Color)> specs, double x, bool isLeft)
@@ -224,8 +260,8 @@ public sealed class SankeyCanvasControl : Control
                 var sp = specs[i];
                 var bar = bars[i];
                 var hit = isLeft
-                    ? new Rect(bar.Left - 83, labelYs[i] - 15, 80, 30)
-                    : new Rect(bar.Right + 3, labelYs[i] - 15, 84, 30);
+                    ? new Rect(bar.Left - 89, labelYs[i] - 15, 86, 30)
+                    : new Rect(bar.Right + 3, labelYs[i] - 15, 92, 30);
                 list.Add(new NodeLayout(sp.Id, sp.Title, sp.Watts, bar, hit, isLeft, sp.Color));
             }
             return list;

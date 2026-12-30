@@ -23,6 +23,9 @@ public final class BatteryIOService: @unchecked Sendable {
         public var adapterVoltageMV: Int = 0
         public var adapterCurrentMA: Int = 0
         public var adapterDesc: String = ""
+        public var adapterID: Int = 0
+        public var adapterManufacturer: String = ""
+        public var adapterName: String = ""
         public var adapterDictNonEmpty: Bool = false
         public var pdProfiles: [PDProfileOption] = []
 
@@ -34,6 +37,16 @@ public final class BatteryIOService: @unchecked Sendable {
     }
 
     public init() {}
+
+    public static func hasRealAdapterDetails(_ adapter: [String: Any]) -> Bool {
+        if ((adapter["Watts"] as? Int) ?? 0) > 0 { return true }
+        if ((adapter["AdapterVoltage"] as? Int) ?? 0) > 0 { return true }
+        if ((adapter["Current"] as? Int) ?? 0) > 0 { return true }
+        if ((adapter["FamilyCode"] as? Int) ?? 0) != 0 { return true }
+        if ((adapter["AdapterID"] as? Int) ?? 0) != 0 { return true }
+        if let menu = adapter["UsbHvcMenu"] as? [[String: Any]], !menu.isEmpty { return true }
+        return false
+    }
 
     public func sample() -> BatteryIOTelemetry {
         var out = BatteryIOTelemetry()
@@ -99,12 +112,15 @@ public final class BatteryIOService: @unchecked Sendable {
         out.externalConnected = ((dict["ExternalConnected"] as? Int) ?? 0) != 0 || ((dict["ExternalConnected"] as? Bool) ?? false)
         out.fullyCharged = ((dict["FullyCharged"] as? Int) ?? 0) != 0 || ((dict["FullyCharged"] as? Bool) ?? false)
 
-        if let adapter = dict["AdapterDetails"] as? [String: Any], !adapter.isEmpty {
+        if let adapter = dict["AdapterDetails"] as? [String: Any], Self.hasRealAdapterDetails(adapter) {
             out.adapterDictNonEmpty = true
             out.adapterWatts = (adapter["Watts"] as? Int) ?? 0
             out.adapterVoltageMV = (adapter["AdapterVoltage"] as? Int) ?? 0
             out.adapterCurrentMA = (adapter["Current"] as? Int) ?? 0
             out.adapterDesc = (adapter["Description"] as? String) ?? ""
+            out.adapterID = (adapter["AdapterID"] as? Int) ?? 0
+            out.adapterManufacturer = (adapter["Manufacturer"] as? String) ?? ""
+            out.adapterName = (adapter["Name"] as? String) ?? ""
             let selectedIdx = (adapter["UsbHvcHvcIndex"] as? Int) ?? -1
             if let menu = adapter["UsbHvcMenu"] as? [[String: Any]] {
                 out.pdProfiles = menu.compactMap { item in

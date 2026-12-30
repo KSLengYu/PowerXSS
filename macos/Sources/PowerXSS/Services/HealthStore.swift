@@ -7,8 +7,27 @@ public final class HealthStore: @unchecked Sendable {
     private let lock = NSLock()
     private var lastRecordedDate: Date?
 
-    public init() {
-        openDB()
+    public convenience init() {
+        let fm = FileManager.default
+        guard let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            self.init(dbURL: nil)
+            return
+        }
+        let dir = appSup.appendingPathComponent("PowerXSS", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.init(dbURL: dir.appendingPathComponent("battery_health.sqlite3"))
+    }
+
+    internal init(dbURL: URL?) {
+        if let dbURL {
+            openDB(at: dbURL)
+        }
+    }
+
+    internal var isDatabaseOpen: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return db != nil
     }
 
     deinit {
@@ -17,13 +36,7 @@ public final class HealthStore: @unchecked Sendable {
         }
     }
 
-    private func openDB() {
-        let fm = FileManager.default
-        guard let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
-        let dir = appSup.appendingPathComponent("PowerXSS", isDirectory: true)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dbURL = dir.appendingPathComponent("battery_health.sqlite3")
-
+    private func openDB(at dbURL: URL) {
         if sqlite3_open(dbURL.path, &db) == SQLITE_OK, let db {
             let sql = """
             CREATE TABLE IF NOT EXISTS health_log (
@@ -38,6 +51,9 @@ public final class HealthStore: @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_health_ts ON health_log(ts DESC);
             """
             sqlite3_exec(db, sql, nil, nil, nil)
+        } else if let failedDB = db {
+            sqlite3_close(failedDB)
+            self.db = nil
         }
     }
 

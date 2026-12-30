@@ -16,6 +16,12 @@ public struct PolicyDecisionInput: Equatable, Sendable {
     public var wasHeatPaused: Bool
     public var manualTopUp: Bool
     public var manualForceDischarge: Bool
+    public var chargerPacerCooling: Bool
+    public var chargerPacerLoadShed: Bool
+    public var chargerPacerAdapterRest: Bool
+    public var chargerPacerHeatPercent: Int
+    public var chargerPacerEtaSeconds: Int?
+    public var adapterRatedWatts: Int
     public var calibrationStep: CalibrationStep?
     public var now: Date
 
@@ -29,6 +35,12 @@ public struct PolicyDecisionInput: Equatable, Sendable {
         wasHeatPaused: Bool = false,
         manualTopUp: Bool = false,
         manualForceDischarge: Bool = false,
+        chargerPacerCooling: Bool = false,
+        chargerPacerLoadShed: Bool = false,
+        chargerPacerAdapterRest: Bool = false,
+        chargerPacerHeatPercent: Int = 0,
+        chargerPacerEtaSeconds: Int? = nil,
+        adapterRatedWatts: Int = 0,
         calibrationStep: CalibrationStep? = nil,
         now: Date = Date()
     ) {
@@ -41,6 +53,12 @@ public struct PolicyDecisionInput: Equatable, Sendable {
         self.wasHeatPaused = wasHeatPaused
         self.manualTopUp = manualTopUp
         self.manualForceDischarge = manualForceDischarge
+        self.chargerPacerCooling = chargerPacerCooling
+        self.chargerPacerLoadShed = chargerPacerLoadShed
+        self.chargerPacerAdapterRest = chargerPacerAdapterRest
+        self.chargerPacerHeatPercent = chargerPacerHeatPercent
+        self.chargerPacerEtaSeconds = chargerPacerEtaSeconds
+        self.adapterRatedWatts = adapterRatedWatts
         self.calibrationStep = calibrationStep
         self.now = now
     }
@@ -62,6 +80,7 @@ public struct PolicyDecisionOutput: Equatable, Sendable {
 
 public enum ChargeDecisionEngine {
     public static let forceDischargeFloor = 15
+    public static let chargerPacerEmergencyFloor = ChargerThermalPacer.emergencyBatteryFloorPercent
 
     public static func decide(_ input: PolicyDecisionInput) -> PolicyDecisionOutput {
         let cfg = input.config
@@ -69,14 +88,14 @@ public enum ChargeDecisionEngine {
         // Unplugged -> passive monitoring, clear transient adapter states
         if !input.cableAttached {
             return PolicyDecisionOutput(
-                action: cfg.enabled ? (cfg.engineMode == .nativeSystem ? .nativeSystemManaged(limit: cfg.targetLimit) : .chargingToLimit(target: cfg.targetLimit)) : .monitoringOnly,
+                action: .onBattery,
                 inhibitCharge: false,
                 inhibitAdapter: false,
                 magSafeLED: 0,
                 preventIdleSleep: false,
                 nextHoldingLatch: false,
                 nextHeatLatch: false,
-                clearManualTopUp: false,
+                clearManualTopUp: true,
                 clearManualForceDischarge: true,
                 nextCalibrationStep: input.calibrationStep,
                 calibrationCompleted: false
@@ -319,6 +338,10 @@ public enum ChargeDecisionEngine {
             }
         }
 
+        let canRestAdapter = input.chargerPacerAdapterRest
+            && input.percent > ChargerThermalPacer.adapterRestAbortBatteryPercent
+            && (!input.isClamshell || cfg.allowClamshellDischarge)
+
         // 3. Manual Top Up to 100%
         if input.manualTopUp {
             if overheated {
@@ -337,7 +360,8 @@ public enum ChargeDecisionEngine {
                 )
             }
             if input.percent >= 100 {
-                // Top-up finished -> remain at 100% passthrough and clear one-shot top-up flag once user unplugs or if auto-discharge off
+                // Top-up finished -> remain at 100% passthrough; keep flag while autoDischargeAboveLimit is on so next tick won't reverse-discharge
+                let keepTopUp = cfg.enabled && cfg.autoDischargeAboveLimit && cfg.targetLimit < 100
                 return PolicyDecisionOutput(
                     action: .holdingAtLimit(target: 100, resumeAt: 95),
                     inhibitCharge: false,
@@ -346,7 +370,49 @@ public enum ChargeDecisionEngine {
                     preventIdleSleep: false,
                     nextHoldingLatch: true,
                     nextHeatLatch: false,
-                    clearManualTopUp: true,
+                    clearManualTopUp: !keepTopUp,
+                    clearManualForceDischarge: false,
+                    nextCalibrationStep: nil,
+                    calibrationCompleted: false
+                )
+            }
+            if cfg.engineMode == .hardwareSMC && canRestAdapter {
+                return PolicyDecisionOutput(
+                    action: .chargerThermalCooling(
+                        ratedW: input.adapterRatedWatts,
+                        heatPercent: input.chargerPacerHeatPercent,
+                        loadShed: false,
+                        adapterRest: true,
+                        etaSeconds: input.chargerPacerEtaSeconds
+                    ),
+                    inhibitCharge: true,
+                    inhibitAdapter: true,
+                    magSafeLED: resolveLED(isPausedAtTarget: false, isOverheated: false),
+                    preventIdleSleep: input.isClamshell || cfg.preventSleepUntilLimit,
+                    nextHoldingLatch: false,
+                    nextHeatLatch: false,
+                    clearManualTopUp: false,
+                    clearManualForceDischarge: false,
+                    nextCalibrationStep: nil,
+                    calibrationCompleted: false
+                )
+            }
+            if cfg.engineMode == .hardwareSMC && input.chargerPacerCooling && input.percent > chargerPacerEmergencyFloor {
+                return PolicyDecisionOutput(
+                    action: .chargerThermalCooling(
+                        ratedW: input.adapterRatedWatts,
+                        heatPercent: input.chargerPacerHeatPercent,
+                        loadShed: input.chargerPacerLoadShed,
+                        adapterRest: false,
+                        etaSeconds: input.chargerPacerEtaSeconds
+                    ),
+                    inhibitCharge: true,
+                    inhibitAdapter: false,
+                    magSafeLED: resolveLED(isPausedAtTarget: false, isOverheated: false),
+                    preventIdleSleep: cfg.preventSleepUntilLimit,
+                    nextHoldingLatch: false,
+                    nextHeatLatch: false,
+                    clearManualTopUp: false,
                     clearManualForceDischarge: false,
                     nextCalibrationStep: nil,
                     calibrationCompleted: false
@@ -367,8 +433,67 @@ public enum ChargeDecisionEngine {
             )
         }
 
-        // 4. Master policy disabled -> passive monitoring
+        // 4. Master charge limit disabled -> keep hardware thermal protections active, otherwise passive monitoring
         if !cfg.enabled {
+            if cfg.engineMode == .hardwareSMC {
+                if overheated {
+                    return PolicyDecisionOutput(
+                        action: .heatPaused(tempC: input.tempC, resumeBelowC: heatResumeBelow),
+                        inhibitCharge: true,
+                        inhibitAdapter: false,
+                        magSafeLED: resolveLED(isPausedAtTarget: false, isOverheated: true),
+                        preventIdleSleep: false,
+                        nextHoldingLatch: false,
+                        nextHeatLatch: true,
+                        clearManualTopUp: false,
+                        clearManualForceDischarge: false,
+                        nextCalibrationStep: nil,
+                        calibrationCompleted: false
+                    )
+                }
+                if canRestAdapter {
+                    return PolicyDecisionOutput(
+                        action: .chargerThermalCooling(
+                            ratedW: input.adapterRatedWatts,
+                            heatPercent: input.chargerPacerHeatPercent,
+                            loadShed: false,
+                            adapterRest: true,
+                            etaSeconds: input.chargerPacerEtaSeconds
+                        ),
+                        inhibitCharge: true,
+                        inhibitAdapter: true,
+                        magSafeLED: resolveLED(isPausedAtTarget: false, isOverheated: false),
+                        preventIdleSleep: input.isClamshell,
+                        nextHoldingLatch: false,
+                        nextHeatLatch: false,
+                        clearManualTopUp: false,
+                        clearManualForceDischarge: false,
+                        nextCalibrationStep: nil,
+                        calibrationCompleted: false
+                    )
+                }
+                if input.percent < 100 && input.chargerPacerCooling && input.percent > chargerPacerEmergencyFloor {
+                    return PolicyDecisionOutput(
+                        action: .chargerThermalCooling(
+                            ratedW: input.adapterRatedWatts,
+                            heatPercent: input.chargerPacerHeatPercent,
+                            loadShed: input.chargerPacerLoadShed,
+                            adapterRest: false,
+                            etaSeconds: input.chargerPacerEtaSeconds
+                        ),
+                        inhibitCharge: true,
+                        inhibitAdapter: false,
+                        magSafeLED: resolveLED(isPausedAtTarget: false, isOverheated: false),
+                        preventIdleSleep: false,
+                        nextHoldingLatch: false,
+                        nextHeatLatch: false,
+                        clearManualTopUp: false,
+                        clearManualForceDischarge: false,
+                        nextCalibrationStep: nil,
+                        calibrationCompleted: false
+                    )
+                }
+            }
             return PolicyDecisionOutput(
                 action: .monitoringOnly,
                 inhibitCharge: false,
@@ -420,7 +545,50 @@ public enum ChargeDecisionEngine {
         }
 
         let target = max(20, min(100, cfg.targetLimit))
+        let willAutoDischarge = target < 100 && cfg.autoDischargeAboveLimit && input.percent > target && (!input.isClamshell || cfg.allowClamshellDischarge)
+        if canRestAdapter && !willAutoDischarge {
+            return PolicyDecisionOutput(
+                action: .chargerThermalCooling(
+                    ratedW: input.adapterRatedWatts,
+                    heatPercent: input.chargerPacerHeatPercent,
+                    loadShed: false,
+                    adapterRest: true,
+                    etaSeconds: input.chargerPacerEtaSeconds
+                ),
+                inhibitCharge: true,
+                inhibitAdapter: true,
+                magSafeLED: resolveLED(isPausedAtTarget: input.wasHoldingAtLimit, isOverheated: false),
+                preventIdleSleep: input.isClamshell,
+                nextHoldingLatch: input.wasHoldingAtLimit,
+                nextHeatLatch: false,
+                clearManualTopUp: false,
+                clearManualForceDischarge: false,
+                nextCalibrationStep: nil,
+                calibrationCompleted: false
+            )
+        }
         if target >= 100 {
+            if input.percent < 100 && input.chargerPacerCooling && input.percent > chargerPacerEmergencyFloor {
+                return PolicyDecisionOutput(
+                    action: .chargerThermalCooling(
+                        ratedW: input.adapterRatedWatts,
+                        heatPercent: input.chargerPacerHeatPercent,
+                        loadShed: input.chargerPacerLoadShed,
+                        adapterRest: false,
+                        etaSeconds: input.chargerPacerEtaSeconds
+                    ),
+                    inhibitCharge: true,
+                    inhibitAdapter: false,
+                    magSafeLED: resolveLED(isPausedAtTarget: false, isOverheated: false),
+                    preventIdleSleep: cfg.preventSleepUntilLimit,
+                    nextHoldingLatch: false,
+                    nextHeatLatch: false,
+                    clearManualTopUp: false,
+                    clearManualForceDischarge: false,
+                    nextCalibrationStep: nil,
+                    calibrationCompleted: false
+                )
+            }
             return PolicyDecisionOutput(
                 action: input.percent >= 100 ? .holdingAtLimit(target: 100, resumeAt: 98) : .chargingToLimit(target: 100),
                 inhibitCharge: false,
@@ -482,6 +650,27 @@ public enum ChargeDecisionEngine {
                 calibrationCompleted: false
             )
         } else {
+            if input.chargerPacerCooling && input.percent > chargerPacerEmergencyFloor {
+                return PolicyDecisionOutput(
+                    action: .chargerThermalCooling(
+                        ratedW: input.adapterRatedWatts,
+                        heatPercent: input.chargerPacerHeatPercent,
+                        loadShed: input.chargerPacerLoadShed,
+                        adapterRest: false,
+                        etaSeconds: input.chargerPacerEtaSeconds
+                    ),
+                    inhibitCharge: true,
+                    inhibitAdapter: false,
+                    magSafeLED: resolveLED(isPausedAtTarget: false, isOverheated: false),
+                    preventIdleSleep: cfg.preventSleepUntilLimit,
+                    nextHoldingLatch: false,
+                    nextHeatLatch: false,
+                    clearManualTopUp: false,
+                    clearManualForceDischarge: false,
+                    nextCalibrationStep: nil,
+                    calibrationCompleted: false
+                )
+            }
             return PolicyDecisionOutput(
                 action: .chargingToLimit(target: target),
                 inhibitCharge: false,
@@ -543,6 +732,8 @@ public final class ChargeCoordinator: ObservableObject {
 
     @Published public private(set) var manualTopUpActive: Bool = false
     @Published public private(set) var manualForceDischargeActive: Bool = false
+    @Published public private(set) var chargerPacerState = ChargerPacerRuntimeState()
+    @Published public private(set) var learnedChargerProfileCount: Int = 0
     @Published public private(set) var calibrationStep: CalibrationStep? = nil
     @Published public var schedules: [ChargeScheduleRule] = [] {
         didSet { saveSchedules() }
@@ -564,6 +755,7 @@ public final class ChargeCoordinator: ObservableObject {
     public let helperClient = HelperClient()
     private let healthStore = HealthStore()
     private let processService = ProcessEnergyService()
+    private let chargerPacer: ChargerThermalPacer
     private var wakeObserver: NSObjectProtocol?
 
     private var timer: Timer?
@@ -575,10 +767,12 @@ public final class ChargeCoordinator: ObservableObject {
         let inhibitAdapter: Bool
         let magSafeLED: Int
         let allowSleepDischarge: Bool
+        let targetLimit: Int
     }
 
     private let ioQueue = DispatchQueue(label: "com.powerxss.hw.io", qos: .userInitiated)
     private var isSamplingInFlight: Bool = false
+    private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
     private var isStatusProbeInFlight: Bool = false
 
     private var holdingLatch: Bool = false
@@ -592,6 +786,7 @@ public final class ChargeCoordinator: ObservableObject {
 
     private let configKey = "com.powerxss.config.v1"
     private let schedulesKey = "com.powerxss.schedules.v1"
+    private let chargerProfilesKey = "com.powerxss.chargerProfiles.v1"
 
     private init() {
         let hasSavedConfig: Bool
@@ -609,24 +804,39 @@ public final class ChargeCoordinator: ObservableObject {
             self.schedules = decodedS
         }
 
+        let loadedProfiles: [String: LearnedChargerProfile]
+        if let pData = UserDefaults.standard.data(forKey: chargerProfilesKey),
+           let decodedP = try? JSONDecoder().decode([String: LearnedChargerProfile].self, from: pData) {
+            loadedProfiles = decodedP
+        } else {
+            loadedProfiles = [:]
+        }
+        self.chargerPacer = ChargerThermalPacer(profiles: loadedProfiles)
+        self.learnedChargerProfileCount = loadedProfiles.count
+
         self.launchAtLoginEnabled = Self.checkLaunchAtLogin()
 
         let helper = helperClient
         let hStore = healthStore
         let mode = platformMode
-        if mode == .appleSilicon {
+        if mode.usesAppleSMCHelper {
+            if mode == .intelMac {
+                self.isApplyingInitialDefaults = true
+                self.config.engineMode = .hardwareSMC
+                self.isApplyingInitialDefaults = false
+            }
             ioQueue.async { [weak self] in
                 let hStat = helper.ping()
-                let natStat = helper.readNativeChargeLimit()
+                let natStat = (mode == .appleSilicon) ? helper.readNativeChargeLimit() : HelperClient.NativeChargeStatus()
                 let history = hStore.recentRecords()
-                let supportsHigh = Self.detectHighPowerModeSupport()
+                let supportsHigh = (mode == .appleSilicon) ? Self.detectHighPowerModeSupport() : false
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.helperStatus = hStat
                     self.nativeChargeStatus = natStat
                     self.healthHistory = history
                     self.supportsHighPowerMode = supportsHigh
-                    if !hasSavedConfig && !hStat.isInstalledAndRunning && natStat.supported {
+                    if mode == .appleSilicon && !hasSavedConfig && !hStat.isInstalledAndRunning && natStat.supported {
                         self.isApplyingInitialDefaults = true
                         self.config.engineMode = .nativeSystem
                         self.config.targetLimit = natStat.limit < 100 ? natStat.limit : 80
@@ -654,7 +864,10 @@ public final class ChargeCoordinator: ObservableObject {
                           !self.legionService.hasConservationDaemon,
                           self.config.legionWantedConservation == true else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-                        self?.setLegionConservation(true)
+                        guard let self,
+                              !self.legionService.hasConservationDaemon,
+                              self.config.legionWantedConservation == true else { return }
+                        self.setLegionConservation(true)
                     }
                 }
             }
@@ -677,13 +890,14 @@ public final class ChargeCoordinator: ObservableObject {
     }
 
     private func probeStatusesAsync() {
-        guard platformMode == .appleSilicon else { return }
+        guard platformMode.usesAppleSMCHelper else { return }
         guard !isStatusProbeInFlight else { return }
         isStatusProbeInFlight = true
         let helper = helperClient
+        let isArm = platformMode == .appleSilicon
         ioQueue.async { [weak self] in
             let hStat = helper.ping()
-            let natStat = helper.readNativeChargeLimit()
+            let natStat = isArm ? helper.readNativeChargeLimit() : HelperClient.NativeChargeStatus()
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isStatusProbeInFlight = false
@@ -728,6 +942,22 @@ public final class ChargeCoordinator: ObservableObject {
                 guard let self else { return }
                 self.refreshNow(fullTelemetry: self.isPopoverOpen)
             }
+        }
+    }
+
+    private func finishSampling() {
+        isSamplingInFlight = false
+        let waiters = refreshWaiters
+        refreshWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    public func refreshNowAsync(fullTelemetry: Bool) async {
+        await withCheckedContinuation { continuation in
+            refreshWaiters.append(continuation)
+            refreshNow(fullTelemetry: fullTelemetry)
         }
     }
 
@@ -804,7 +1034,6 @@ public final class ChargeCoordinator: ObservableObject {
 
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.isSamplingInFlight = false
                     self.snapshot = snap
                     self.sankey = newSankey
                     if let sampledProcs, self.isPopoverOpen && self.isProcessTabVisible {
@@ -812,6 +1041,7 @@ public final class ChargeCoordinator: ObservableObject {
                     }
                     self.evaluateAndApplyPolicy(forceSend: false)
                     self.onStatusBarNeedsUpdate?()
+                    self.finishSampling()
                 }
                 return
             }
@@ -841,13 +1071,25 @@ public final class ChargeCoordinator: ObservableObject {
             snap.adapterVoltageV = smc.adapterV ?? (Double(bio.adapterVoltageMV) / 1000.0)
             snap.adapterCurrentA = smc.adapterA ?? (Double(bio.adapterCurrentMA) / 1000.0)
             snap.adapterInputW = smc.adapterInW ?? vd0rW ?? bio.adapterPowerTelemetryW ?? 0
-            snap.systemLoadW = smc.systemTotalW ?? bio.systemLoadTelemetryW ?? max(0.5, snap.adapterInputW - snap.batteryNetW)
+            snap.systemLoadW = smc.systemTotalW ?? bio.systemLoadTelemetryW ?? max(0.5, abs(snap.batteryNetW), (smc.cpuPackageW ?? 0))
             snap.displayW = max(0, smc.displayW ?? 0)
             snap.fanW = max(0, smc.fanW ?? 0)
             snap.usbExternalW = bio.usbDownstreamW
             snap.adapterLossW = bio.adapterLossW
 
-            if fullTelemetry {
+            if mode == .intelMac {
+                let pkgW = smc.cpuPackageW ?? smc.chipPackageW ?? 0
+                let coresW = smc.cpuCoresW ?? 0
+                let igpuW = smc.iGPUW ?? 0
+                snap.soc = SoCPowerBreakdown(
+                    cpuTotalW: coresW,
+                    gpuW: igpuW,
+                    packageSMC_W: pkgW
+                )
+                snap.cpuPackageTempC = smc.cpuPackageTempC
+                snap.cpuCoreTempsC = smc.cpuCoreTempsC
+                snap.cpuVcoreV = smc.cpuVcoreV
+            } else if fullTelemetry {
                 snap.soc = ioRepSvc.sampleWatts(packageSMCW: smc.chipPackageW ?? 0)
             } else {
                 snap.soc = SoCPowerBreakdown(packageSMC_W: smc.chipPackageW ?? 0)
@@ -855,6 +1097,9 @@ public final class ChargeCoordinator: ObservableObject {
 
             snap.adapterRatedWatts = bio.adapterWatts
             snap.adapterDescription = bio.adapterDesc
+            snap.adapterID = bio.adapterID
+            snap.adapterManufacturer = bio.adapterManufacturer
+            snap.adapterName = bio.adapterName
             snap.pdProfiles = bio.pdProfiles
             snap.cellVoltagesMV = bio.cellVoltagesMV
             snap.sensorTempsC = smc.tempsC
@@ -896,6 +1141,7 @@ public final class ChargeCoordinator: ObservableObject {
                 self.checkSchedules()
                 self.evaluateAndApplyPolicy(forceSend: false)
                 self.onStatusBarNeedsUpdate?()
+                self.finishSampling()
             }
         }
     }
@@ -927,6 +1173,33 @@ public final class ChargeCoordinator: ObservableObject {
 
         let pct = snapshot.effectivePercent(useHardware: config.useHardwarePercent)
         let clamshell = Self.isBuiltInDisplayClosedWithExternalActive()
+        let now = Date()
+
+        let pacerResult = chargerPacer.step(ChargerThermalPacer.Input(
+            config: config,
+            cableAttached: snapshot.physicalCableAttached,
+            isThirdParty: snapshot.isThirdPartyAdapter,
+            adapterID: snapshot.adapterID,
+            adapterRatedWatts: snapshot.adapterRatedWatts,
+            pdProfiles: snapshot.pdProfiles,
+            adapterInputW: snapshot.adapterInputW,
+            systemLoadW: snapshot.systemLoadW,
+            percent: pct,
+            isClamshell: clamshell,
+            now: now
+        ))
+        if chargerPacerState != pacerResult.state {
+            chargerPacerState = pacerResult.state
+        }
+        if pacerResult.profilesDidChange {
+            saveChargerProfiles()
+            learnedChargerProfileCount = chargerPacer.profiles.count
+        }
+        if let event = pacerResult.learnedThrottleEvent {
+            statusBannerMessage = "充电头从 \(event.peakWatts)W 掉到了 \(event.lastThrottledToWatts)W，已先停充让它降温，下次会更早歇一会儿。"
+        } else if !snapshot.physicalCableAttached && statusBannerMessage?.contains("掉到了") == true {
+            statusBannerMessage = nil
+        }
 
         let out = ChargeDecisionEngine.decide(PolicyDecisionInput(
             config: config,
@@ -938,8 +1211,14 @@ public final class ChargeCoordinator: ObservableObject {
             wasHeatPaused: heatLatch,
             manualTopUp: manualTopUpActive,
             manualForceDischarge: manualForceDischargeActive,
+            chargerPacerCooling: pacerResult.state.isCooling,
+            chargerPacerLoadShed: pacerResult.state.coolingReason == .loadShed,
+            chargerPacerAdapterRest: pacerResult.state.isAdapterResting,
+            chargerPacerHeatPercent: pacerResult.state.heatPercent,
+            chargerPacerEtaSeconds: pacerResult.state.estimatedSecondsToSwitch,
+            adapterRatedWatts: snapshot.adapterRatedWatts,
             calibrationStep: calibrationStep,
-            now: Date()
+            now: now
         ))
 
         activeAction = out.action
@@ -983,7 +1262,8 @@ public final class ChargeCoordinator: ObservableObject {
             inhibitCharge: out.inhibitCharge,
             inhibitAdapter: out.inhibitAdapter,
             magSafeLED: out.magSafeLED,
-            allowSleepDischarge: config.allowClamshellDischarge
+            allowSleepDischarge: config.allowClamshellDischarge,
+            targetLimit: config.enabled ? config.targetLimit : 100
         )
         if forceSend || (desiredState != lastAppliedState && desiredState != pendingHardwareState) {
             pendingHardwareState = desiredState
@@ -993,7 +1273,8 @@ public final class ChargeCoordinator: ObservableObject {
                     inhibitCharge: desiredState.inhibitCharge,
                     inhibitAdapter: desiredState.inhibitAdapter,
                     magSafeLED: desiredState.magSafeLED,
-                    allowSleepDischarge: desiredState.allowSleepDischarge
+                    allowSleepDischarge: desiredState.allowSleepDischarge,
+                    targetLimit: desiredState.targetLimit
                 )
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -1047,15 +1328,22 @@ public final class ChargeCoordinator: ObservableObject {
         }
     }
 
+    nonisolated public static func parseURLQuery(_ url: URL) -> [String: String] {
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        return Dictionary(
+            (comps?.queryItems ?? []).compactMap { item -> (String, String)? in
+                guard let v = item.value else { return nil }
+                return (item.name.lowercased(), v)
+            },
+            uniquingKeysWith: { _, last in last }
+        )
+    }
+
     @discardableResult
     public func handleURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "powerxss" else { return false }
         let host = url.host?.lowercased() ?? ""
-        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let query = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item -> (String, String)? in
-            guard let v = item.value else { return nil }
-            return (item.name.lowercased(), v)
-        })
+        let query = Self.parseURLQuery(url)
 
         switch host {
         case "conservation":
@@ -1094,6 +1382,17 @@ public final class ChargeCoordinator: ObservableObject {
             if action == "stop" { cancelCalibration() }
             else { startCalibration() }
             return true
+        case "pacer":
+            if let onVal = query["on"] {
+                config.chargerThermalPacerEnabled = (onVal != "0")
+            }
+            if let wStr = query["watts"], let w = Int(wStr) {
+                config.chargerPacerSafeWatts = max(30, min(70, w))
+            }
+            if query["on"] == nil && query["watts"] == nil {
+                config.chargerThermalPacerEnabled.toggle()
+            }
+            return true
         case "mode":
             guard let raw = query["value"]?.lowercased(), let mode = SystemEnergyMode(rawValue: raw) else { return false }
             applyEnergyMode(mode)
@@ -1101,6 +1400,14 @@ public final class ChargeCoordinator: ObservableObject {
         default:
             return false
         }
+    }
+
+    public func resetLearnedChargerProfiles() {
+        chargerPacer.resetLearnedProfiles()
+        UserDefaults.standard.removeObject(forKey: chargerProfilesKey)
+        learnedChargerProfileCount = 0
+        statusBannerMessage = "已恢复默认降温节奏。"
+        evaluateAndApplyPolicy(forceSend: true)
     }
 
     // MARK: - User Actions
@@ -1316,7 +1623,7 @@ public final class ChargeCoordinator: ObservableObject {
             self.wakeObserver = nil
         }
         updateSleepAssertion(keepAwake: false, reason: "")
-        if platformMode == .appleSilicon && config.releaseOnQuit && helperStatus.isInstalledAndRunning {
+        if platformMode.usesAppleSMCHelper && config.releaseOnQuit && helperStatus.isInstalledAndRunning {
             helperClient.resetHardware()
         }
     }
@@ -1410,6 +1717,15 @@ public final class ChargeCoordinator: ObservableObject {
         return FileManager.default.fileExists(atPath: fallbackAgentURL.path)
     }
 
+    nonisolated public static func buildLaunchAgentPlistData(executablePath: String) -> Data? {
+        let dict: [String: Any] = [
+            "Label": "com.powerxss.app",
+            "ProgramArguments": [executablePath],
+            "RunAtLoad": true
+        ]
+        return try? PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
+    }
+
     private static func setFallbackLaunchAgent(enabled: Bool) {
         let url = fallbackAgentURL
         if !enabled {
@@ -1417,24 +1733,9 @@ public final class ChargeCoordinator: ObservableObject {
             return
         }
         let execPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
-        let plist = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>Label</key>
-            <string>com.powerxss.app</string>
-            <key>ProgramArguments</key>
-            <array>
-                <string>\(execPath)</string>
-            </array>
-            <key>RunAtLoad</key>
-            <true/>
-        </dict>
-        </plist>
-        """
+        guard let data = buildLaunchAgentPlistData(executablePath: execPath) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? plist.write(to: url, atomically: true, encoding: .utf8)
+        try? data.write(to: url, options: .atomic)
     }
 
     private func saveConfig() {
@@ -1446,6 +1747,12 @@ public final class ChargeCoordinator: ObservableObject {
     private func saveSchedules() {
         if let data = try? JSONEncoder().encode(schedules) {
             UserDefaults.standard.set(data, forKey: schedulesKey)
+        }
+    }
+
+    private func saveChargerProfiles() {
+        if let data = try? JSONEncoder().encode(chargerPacer.profiles) {
+            UserDefaults.standard.set(data, forKey: chargerProfilesKey)
         }
     }
 }

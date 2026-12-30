@@ -23,6 +23,7 @@ typedef struct {
     int inhibitAdapter;   // 1 = force battery discharge while plugged in, 0 = normal
     int magSafeLED;       // 0 = auto, 1 = off, 2 = green, 3 = amber, 4 = blink amber
     int allowSleepDischarge; // 1 = keep adapter inhibited across sleep (clamshell), 0 = release on sleep
+    int bclmLimit;        // 0 or 20..100 for Intel Mac BCLM fallback
 } PVDesiredState;
 
 typedef struct {

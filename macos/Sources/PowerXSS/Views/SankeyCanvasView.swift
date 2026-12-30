@@ -6,6 +6,9 @@ public struct SankeyCanvasView: View {
     public let snapshot: PowerSnapshot
     public let graph: SankeyGraphModel
     public let useHardwarePercent: Bool
+    public let chargerPacerEnabled: Bool
+    public let chargerPacerState: ChargerPacerRuntimeState
+    public let chargerPacerThirdPartyOnly: Bool
     @Binding public var selectedNode: SankeyNodeID?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -15,11 +18,17 @@ public struct SankeyCanvasView: View {
         snapshot: PowerSnapshot,
         graph: SankeyGraphModel,
         useHardwarePercent: Bool,
+        chargerPacerEnabled: Bool = false,
+        chargerPacerState: ChargerPacerRuntimeState = ChargerPacerRuntimeState(),
+        chargerPacerThirdPartyOnly: Bool = true,
         selectedNode: Binding<SankeyNodeID?>
     ) {
         self.snapshot = snapshot
         self.graph = graph
         self.useHardwarePercent = useHardwarePercent
+        self.chargerPacerEnabled = chargerPacerEnabled
+        self.chargerPacerState = chargerPacerState
+        self.chargerPacerThirdPartyOnly = chargerPacerThirdPartyOnly
         self._selectedNode = selectedNode
     }
 
@@ -332,14 +341,31 @@ public struct SankeyCanvasView: View {
             } else {
                 switch node {
                 case .adapter:
-                    HStack {
+                    HStack(spacing: 6) {
                         Text(String(format: "实时输入 %.2fV × %.2fA = %.1fW", snapshot.adapterVoltageV, snapshot.adapterCurrentA, snapshot.adapterInputW))
                             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        Spacer()
-                        if snapshot.adapterLossW > 0.05 {
-                            Text(String(format: "转换损耗 %.2fW", snapshot.adapterLossW))
-                                .font(.system(size: 11).monospacedDigit())
+                            .lineLimit(1)
+                        if snapshot.physicalCableAttached && snapshot.adapterRatedWatts > 0 {
+                            let tag = snapshot.isThirdPartyAdapter
+                                ? "第三方 PD"
+                                : (snapshot.adapterName.isEmpty ? "原装电源" : snapshot.adapterName)
+                            Text(tag)
+                                .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color.primary.opacity(0.06))
+                                )
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if snapshot.adapterLossW > 0.05 {
+                            Text(String(format: "损耗 %.2fW", snapshot.adapterLossW))
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                     if !snapshot.pdProfiles.isEmpty {
@@ -358,6 +384,11 @@ public struct SankeyCanvasView: View {
                                     )
                             }
                         }
+                    }
+                    if chargerPacerEnabled && snapshot.physicalCableAttached {
+                        Text(adapterPacerSummary)
+                            .font(.system(size: 10.5).monospacedDigit())
+                            .foregroundStyle(chargerPacerState.isCooling ? .primary : .secondary)
                     }
 
                 case .batterySource, .batteryCharge:
@@ -522,6 +553,26 @@ public struct SankeyCanvasView: View {
         }
         if let t = gpu.tempC { parts.append("\(t)°C") }
         return parts.joined(separator: " · ")
+    }
+
+    private var adapterPacerSummary: String {
+        if chargerPacerThirdPartyOnly && !snapshot.isThirdPartyAdapter {
+            return "防降速：苹果原装头已跳过"
+        }
+        if chargerPacerState.isAdapterResting {
+            let etaSuffix = chargerPacerState.estimatedSecondsToSwitch.map { " · 约 \($0)s 后切回插电" } ?? ""
+            return "防降速：借电池降温中（积热 \(chargerPacerState.heatPercent)%）\(etaSuffix)"
+        }
+        let etaSuffix = chargerPacerState.estimatedSecondsToSwitch.map { eta in
+            chargerPacerState.isCooling ? " · 约 \(eta)s 后继续充" : " · 约 \(eta)s 后停充散热"
+        } ?? ""
+        if chargerPacerState.isCooling {
+            return "防降速：停充散热中（积热 \(chargerPacerState.heatPercent)%）\(etaSuffix)"
+        }
+        if chargerPacerState.isHeating {
+            return "防降速：快充积热 \(chargerPacerState.heatPercent)%\(etaSuffix)"
+        }
+        return "防降速：充电头平稳（积热 \(chargerPacerState.heatPercent)%）"
     }
 
     private func metricChip(label: String, watts: Double, tint: Color) -> some View {

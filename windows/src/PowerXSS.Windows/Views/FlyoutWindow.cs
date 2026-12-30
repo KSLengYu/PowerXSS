@@ -23,10 +23,16 @@ public sealed class FlyoutWindow : Window
     private readonly Border _bannerBox;
     private readonly TextBlock _bannerText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly SankeyCanvasControl _sankey = new();
+    private readonly Border _dgpuBar;
+    private readonly Border _dgpuDot = new() { Width = 6.5, Height = 6.5, CornerRadius = new CornerRadius(4), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
+    private readonly TextBlock _dgpuNameText = new() { FontSize = 10.5, FontWeight = FontWeight.Medium, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _dgpuStateText = new() { FontSize = 10.5 };
     private readonly TextBlock _inspectorText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly Border _inspectorBox;
     private readonly Button[] _tabButtons = new Button[4];
+    private readonly Grid _tabGrid;
     private int _activeTab;
+    private bool _showingAutomationTab = true;
     private double _lastAnchoredHeight;
     private readonly ControlTabView _controlTab;
     private readonly AutomationTabView _automationTab;
@@ -69,6 +75,22 @@ public sealed class FlyoutWindow : Window
             Child = new DockPanel { Children = { SetDock(closeBannerBtn, Dock.Right), _bannerText } }
         };
 
+        _dgpuBar = new Border
+        {
+            IsVisible = false,
+            Padding = new Thickness(2, 5, 2, 0),
+            BorderThickness = new Thickness(0, 0.5, 0, 0),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(36, 128, 128, 128)),
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    SetDock(_dgpuStateText, Dock.Right),
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Children = { _dgpuDot, _dgpuNameText } }
+                }
+            }
+        };
+
         _inspectorBox = new Border
         {
             IsVisible = false, Padding = new Thickness(0, 6, 0, 0),
@@ -79,11 +101,11 @@ public sealed class FlyoutWindow : Window
         _sankey.SelectionChanged += _ => UpdateInspector();
 
         var tabLabels = new[] { "控制", "自动化", "健康与进程", "设置" };
-        var tabGrid = new Grid();
+        _tabGrid = new Grid();
         for (int i = 0; i < 4; i++)
         {
             int idx = i;
-            tabGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            _tabGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
             var btn = new Button
             {
                 Content = tabLabels[i], HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch, HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
@@ -93,14 +115,14 @@ public sealed class FlyoutWindow : Window
             btn.Click += (_, _) => SwitchTab(idx);
             Grid.SetColumn(btn, i);
             _tabButtons[i] = btn;
-            tabGrid.Children.Add(btn);
+            _tabGrid.Children.Add(btn);
         }
 
         var tabShell = new Border
         {
             CornerRadius = new CornerRadius(8), Padding = new Thickness(2),
             Background = new SolidColorBrush(Color.FromArgb(18, 128, 128, 128)),
-            Child = tabGrid
+            Child = _tabGrid
         };
 
         var header = new DockPanel
@@ -124,7 +146,7 @@ public sealed class FlyoutWindow : Window
         {
             CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10),
             Background = new SolidColorBrush(Color.FromArgb(14, 128, 128, 128)),
-            Child = new StackPanel { Spacing = 6, Children = { _sankey, _inspectorBox } }
+            Child = new StackPanel { Spacing = 6, Children = { _sankey, _dgpuBar, _inspectorBox } }
         };
 
         var isDark = Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
@@ -210,14 +232,33 @@ public sealed class FlyoutWindow : Window
             ? new SolidColorBrush(Color.FromRgb(239, 68, 68))
             : new SolidColorBrush(isDark ? Color.FromArgb(195, 204, 212, 222) : Color.FromArgb(185, 72, 80, 92));
 
+        bool isApple = s.PlatformKind == WindowsPlatformKind.AppleSiliconSmc;
+        bool wantAuto = isApple || s.PlatformKind is WindowsPlatformKind.AsusOem
+            or WindowsPlatformKind.ThinkPadOem
+            or WindowsPlatformKind.DellOem
+            or WindowsPlatformKind.FrameworkOem;
+        if (wantAuto != _showingAutomationTab)
+        {
+            _showingAutomationTab = wantAuto;
+            _tabButtons[1].IsVisible = wantAuto;
+            _tabGrid.ColumnDefinitions[1].Width = wantAuto
+                ? new GridLength(1, GridUnitType.Star)
+                : new GridLength(0, GridUnitType.Pixel);
+            if (!wantAuto && _activeTab == 1)
+                SwitchTab(0);
+        }
+
+        _topUpBtn.IsVisible = isApple;
+        _dischargeBtn.IsVisible = isApple;
+
         _statusText.Text = _coordinator.ActiveAction.ShortLabel;
         _statusText.Opacity = 0.72;
         _statusDot.Background = _coordinator.ActiveAction.Kind switch
         {
-            ActivePowerKind.HoldingAtLimit => new SolidColorBrush(Color.FromRgb(34, 197, 94)),
+            ActivePowerKind.HoldingAtLimit or ActivePowerKind.OemConservationMode or ActivePowerKind.OemChargeLimit => new SolidColorBrush(Color.FromRgb(34, 197, 94)),
             ActivePowerKind.AutoDischargingToLimit or ActivePowerKind.ManualForceDischarge or ActivePowerKind.Calibrating => new SolidColorBrush(Color.FromRgb(245, 158, 11)),
             ActivePowerKind.HeatPaused => new SolidColorBrush(Color.FromRgb(239, 68, 68)),
-            ActivePowerKind.ChargingToLimit or ActivePowerKind.ManualTopUpToFull => new SolidColorBrush(Color.FromRgb(59, 130, 246)),
+            ActivePowerKind.ChargingToLimit or ActivePowerKind.ManualTopUpToFull or ActivePowerKind.OemRapidCharge => new SolidColorBrush(Color.FromRgb(59, 130, 246)),
             _ => new SolidColorBrush(Color.FromRgb(148, 163, 184))
         };
 
@@ -229,6 +270,32 @@ public sealed class FlyoutWindow : Window
 
         _bannerText.Text = _coordinator.StatusBannerMessage ?? "";
         _bannerBox.IsVisible = !string.IsNullOrWhiteSpace(_coordinator.StatusBannerMessage);
+
+        if (s.DiscreteGpu is { Present: true } gpu)
+        {
+            _dgpuBar.IsVisible = true;
+            _dgpuNameText.Text = gpu.Name;
+            _dgpuNameText.Opacity = 0.82;
+            if (gpu.IsSleepingRtd3)
+            {
+                _dgpuDot.Background = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+                _dgpuStateText.Text = "RTD3 休眠 · 0 W";
+                _dgpuStateText.Foreground = new SolidColorBrush(isDark ? Color.FromArgb(180, 200, 210, 220) : Color.FromArgb(170, 72, 80, 92));
+            }
+            else
+            {
+                _dgpuDot.Background = new SolidColorBrush(Color.FromRgb(139, 92, 246));
+                var parts = new List<string> { $"{gpu.PowerW:F1} W" };
+                if (gpu.TempC.HasValue) parts.Add($"{gpu.TempC:F0}°C");
+                if (gpu.PState.HasValue) parts.Add($"P{gpu.PState}");
+                _dgpuStateText.Text = string.Join(" · ", parts);
+                _dgpuStateText.Foreground = new SolidColorBrush(isDark ? Color.FromRgb(220, 226, 236) : Color.FromRgb(38, 44, 54));
+            }
+        }
+        else
+        {
+            _dgpuBar.IsVisible = false;
+        }
 
         _sankey.UpdateData(s, _coordinator.Sankey);
         UpdateInspector();
@@ -249,11 +316,23 @@ public sealed class FlyoutWindow : Window
         var g = _coordinator.Sankey;
         _inspectorText.Text = _sankey.SelectedNode switch
         {
-            SankeyNodeID.Adapter => $"实时输入 {s.AdapterVoltageV:F2}V × {s.AdapterCurrentA:F2}A = {s.AdapterInputW:F1}W" + (s.AdapterRatedWatts > 0 ? $"  ·  额定 {s.AdapterRatedWatts}W" : ""),
-            SankeyNodeID.BatterySource or SankeyNodeID.BatteryCharge => $"系统 {s.UiPercent}% · 硬件 {s.HardwarePercent:F1}% · {s.BatteryVoltageV:F2}V · {s.BatteryCurrentA:+0.00;-0.00}A" + (s.BatteryTempC > 1 ? $" · {s.BatteryTempC:F1}°C" : "") + $" (B0RM {(s.B0RmLittleEndian ? "LE" : "BE")})",
-            SankeyNodeID.Chip => $"芯片/热管 (PHPC)：{g.ChipW:F2} W" + (s.SocDieTempC.HasValue ? $" · SoC {s.SocDieTempC:F1}°C" : "") + (s.CpuTempC.HasValue ? $" · CPU {s.CpuTempC:F1}°C" : "") + (s.GpuTempC.HasValue ? $" · GPU {s.GpuTempC:F1}°C" : ""),
+            SankeyNodeID.Adapter => g.IsPartialAcMetered
+                ? $"已测分项合计 {g.AdapterInW:F1}W（含 CPU/独显/充入电池；不含墙插总功率）"
+                : $"实时输入 {s.AdapterVoltageV:F2}V × {s.AdapterCurrentA:F2}A = {s.AdapterInputW:F1}W" + (s.AdapterRatedWatts > 0 ? $"  ·  额定 {s.AdapterRatedWatts}W" : ""),
+            SankeyNodeID.BatterySource or SankeyNodeID.BatteryCharge => $"系统 {s.UiPercent}% · 硬件 {s.HardwarePercent:F1}% · {s.BatteryVoltageV:F2}V · {s.BatteryCurrentA:+0.00;-0.00}A" + (s.BatteryTempC > 1 ? $" · {s.BatteryTempC:F1}°C" : "") + (s.PlatformKind == WindowsPlatformKind.AppleSiliconSmc ? $" (B0RM {(s.B0RmLittleEndian ? "LE" : "BE")})" : ""),
+            SankeyNodeID.Chip => (s.PlatformKind == WindowsPlatformKind.AppleSiliconSmc
+                ? $"芯片/热管 (PHPC)：{g.ChipW:F2} W"
+                : $"{g.ChipLabel} ({(string.IsNullOrEmpty(s.CpuPowerSource) ? "未知" : s.CpuPowerSource)})：{g.ChipW:F2} W")
+                + (s.SocDieTempC.HasValue ? $" · SoC {s.SocDieTempC:F1}°C" : "")
+                + (s.CpuTempC.HasValue ? $" · CPU {s.CpuTempC:F1}°C" : "")
+                + (s.GpuTempC.HasValue ? $" · GPU {s.GpuTempC:F1}°C" : ""),
+            SankeyNodeID.DiscreteGpu => s.DiscreteGpu is { Present: true } dg
+                ? $"{dg.Name} ({dg.Source})：{dg.PowerW:F1} W" + (dg.TempC.HasValue ? $" · {dg.TempC:F0}°C" : "") + (dg.VramTotalMb.HasValue ? $" · 显存 {dg.VramUsedMb:F0}/{dg.VramTotalMb:F0} MB" : "") + (dg.PState.HasValue ? $" · P{dg.PState}" : "")
+                : $"独立显卡：{g.DiscreteGpuW:F1} W",
             SankeyNodeID.Display => $"内建屏幕与背光轨 (PDBR)：{s.DisplayW:F2} W",
-            _ => $"整机负载 {s.SystemLoadW:F1}W · 主板其余 {g.OtherSystemW:F1}W" + (s.SkinTempC.HasValue ? $" · 机身 {s.SkinTempC:F1}°C" : "")
+            _ => s.PlatformKind == WindowsPlatformKind.AppleSiliconSmc
+                ? $"整机负载 {s.SystemLoadW:F1}W · 主板其余 {g.OtherSystemW:F1}W" + (s.SkinTempC.HasValue ? $" · 机身 {s.SkinTempC:F1}°C" : "")
+                : $"{g.OtherSystemLabel} = 总放电 {g.BatteryDischargeW:F1}W - 已测分项 {g.ChipW + g.DiscreteGpuW:F1}W = {g.OtherSystemW:F1}W"
         };
         _inspectorBox.IsVisible = true;
     }

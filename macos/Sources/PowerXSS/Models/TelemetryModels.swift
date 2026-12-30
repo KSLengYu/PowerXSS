@@ -80,6 +80,9 @@ public struct PowerSnapshot: Equatable, Sendable {
     public var adapterCurrentA: Double = 0      // ID0R
     public var adapterRatedWatts: Int = 0       // AdapterDetails.Watts
     public var adapterDescription: String = ""
+    public var adapterID: Int = 0
+    public var adapterManufacturer: String = ""
+    public var adapterName: String = ""
     public var pdProfiles: [PDProfileOption] = []
 
     public var batteryVoltageV: Double = 0      // B0AV / Voltage
@@ -133,6 +136,38 @@ public struct PowerSnapshot: Equatable, Sendable {
             return max(0, min(100, Int(hardwarePercent.rounded())))
         }
         return max(0, min(100, uiPercent))
+    }
+
+    public var isThirdPartyAdapter: Bool {
+        guard physicalCableAttached && adapterRatedWatts > 0 else { return false }
+        let mfg = adapterManufacturer.lowercased()
+        let name = adapterName.lowercased()
+        if mfg.contains("apple") || name.contains("apple") {
+            return false
+        }
+        return adapterID == 0
+    }
+
+    public func adapterProfileKey(peakWatts: Int) -> String {
+        Self.makeAdapterProfileKey(
+            adapterID: adapterID,
+            peakWatts: max(peakWatts, adapterRatedWatts),
+            pdProfiles: pdProfiles
+        )
+    }
+
+    public static func makeAdapterProfileKey(
+        adapterID: Int,
+        peakWatts: Int,
+        pdProfiles: [PDProfileOption]
+    ) -> String {
+        let prefix = adapterID == 0 ? "3p" : "id\(adapterID)"
+        let volts = Set(pdProfiles.map { Int($0.voltageV.rounded()) }).filter { $0 > 0 }.sorted()
+        if volts.isEmpty {
+            return "\(prefix)-\(peakWatts)W"
+        }
+        let voltList = volts.map(String.init).joined(separator: "-")
+        return "\(prefix)-\(peakWatts)W-\(voltList)"
     }
 }
 
